@@ -2,6 +2,13 @@
 
 <!-- Regeln: nur, was Nutzende in der App sehen oder tun können. Nicht hinein: Server-Seite (Verwaltung, Admin, was der Betreiber tun kann, stille Uploads/Kürzungen), Fehlersuche/Diagnose für den Entwickler, interne Umbauten. -->
 
+## 2.11.0 (2026-11-23)
+- **Entdecken auf der Startseite:** neues Regal „entdecken“ gleich unter „zuletzt gehört“ – Titel, die zu deinem Hören passen und die du noch nicht kennst. Oben gibt es dazu den Knopf „entdecken“: Raster mit neuem für dich, darunter „wiederentdecken“.
+- **Überschriften anklicken:** Kästen mit › führen zur passenden Seite (zuletzt gehört → Verlauf, entdecken, Freund·innen).
+- **Schnellauswahl füllt ihren Kasten:** das 3×3-Raster wächst mit der Fensterbreite.
+- **Namen:** den Anmeldenamen (Anmeldung und so finden dich Freund·innen) kannst du unter Freund·innen → Konto & Server ändern. Dort bekommt dieser Rechner auch einen Anzeigenamen wie „flo laptop“ – er steht in der Marmelade und in der Geräteliste.
+- **Erster Start:** „du hast schon ein Konto?“ meldet den Rechner direkt mit deinem Konto an, statt zu koppeln.
+
 ## 2.10.1 (2026-11-18)
 - **Top-Liste:** lässt sich auf eine Zeile einklappen (wer die meisten Rubriken anführt und dein bester Platz); jede Rubrik hat jetzt ein Symbol.
 

@@ -1513,6 +1513,7 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         # Stufen: so passt musicalist auch in eine Achtel-Kachel (360 px) – vorher war das Fenster
         # mindestens ~530 px breit, Hyprland und GTK stritten dann um die Größe (ruckeln).
         self.set_tier(0 if width >= 820 else 1 if width >= 600 else 2 if width >= 440 else 3)
+        self.st_fit(width)
         self.schedule_relayout()
         if self.tv_on:
             self.tv.resize(width, height)

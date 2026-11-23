@@ -48,7 +48,7 @@ def track_row(t, on_play, actions, menus=None, extra=None, known=""):
     art.set_cursor_from_name("pointer")
     art.connect("clicked", lambda *_: ARTIST_OPEN and ARTIST_OPEN(t))
     art.set_sensitive(bool(t["artist"]))
-    row.dur = label(fmt(t["duration"]) if t["duration"] else "", "dim", xalign=1)
+    row.dur = label(fmt(t["duration"]) if t.get("duration") else "", "dim", xalign=1)
     row.dur.set_width_chars(6)
     off = None
     if OFFLINE_HAS and OFFLINE_HAS(t.get("videoId")):

@@ -209,6 +209,27 @@ class Account:
         except ServerError as x:
             raise ValueError(self._explain(x, "ändern geht nicht")) from None
 
+    def rename(self, to, password):
+        """Anmeldenamen ändern; der Freundes-Name zieht mit, wenn er bisher gleich war."""
+        import friends as frm
+        n = frm.uname_of(to)
+        if len(n) < 3:
+            raise ValueError("3–20 zeichen: buchstaben, ziffern, . _ -")
+        old = self.name
+        try:
+            res = self._call("POST", "/v1/me/name", {"to": n, "pw": password}, token=self.st.get("token"))
+        except ServerError as x:
+            raise ValueError(self._explain(x, "umbenennen geht nicht")) from None
+        self.st["name"] = (res or {}).get("name") or n
+        self._save()
+        fr = getattr(self.player, "friends", None)
+        if fr is not None and (not fr.uname or fr.uname == old):
+            try:
+                fr.set_username(self.st["name"])
+            except Exception:  # noqa: BLE001
+                pass
+        self._fire()
+
     def delete_from_server(self, password):
         try:
             self._call("DELETE", "/v1/me", {"password": password}, token=self.st.get("token"))
@@ -227,7 +248,8 @@ class Account:
     @staticmethod
     def _label():
         import socket
-        return ("pc " + socket.gethostname().split(".")[0])[:30]
+        import jam
+        return jam.host_name()[:30]
 
     def _store(self, name, token):
         server = self.st.get("server")

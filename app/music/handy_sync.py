@@ -154,7 +154,7 @@ class Server:
             return
         try:
             ips = local_ips()
-            name = socket.gethostname().split(".")[0] or "pc"
+            name = __import__("jam").host_name()
             info = ServiceInfo("_musicalist._tcp.local.", f"musicalist {name}._musicalist._tcp.local.", port=PORT,
                                addresses=[socket.inet_aton(i) for i in ips], properties={"v": "1"},
                                server=f"{name}-musicalist.local.")
@@ -200,7 +200,7 @@ class Server:
 
             def do_GET(self):
                 if self.path == "/hello":
-                    self._json(200, {"app": "musicalist", "v": 1, "name": socket.gethostname().split(".")[0],
+                    self._json(200, {"app": "musicalist", "v": 1, "name": __import__("jam").host_name(),
                                      "dev": engine.device_id()[:8],
                                      "pairing": srv.pairing is not None and srv.pairing["until"] > time.time()})
                 else:
@@ -249,7 +249,7 @@ class Server:
             pr["pending"][req["A"]] = (B, key, str(req.get("name") or "handy")[:40])
             code = pr["code"].encode()
             tag = _hm(code, b"srv", _int_bytes(A), _int_bytes(B)).hex()
-        return 200, {"B": format(B, "x"), "tag": tag, "name": socket.gethostname().split(".")[0]}
+        return 200, {"B": format(B, "x"), "tag": tag, "name": __import__("jam").host_name()}
 
     def pair2(self, req):
         with self.lock:
@@ -386,7 +386,7 @@ class Peers:
             a = secrets.randbits(256)
             A = pow(G, a, P)
             r1 = json.loads(self._post(host, port, "/pair", {"A": format(A, "x"),
-                                                             "name": socket.gethostname().split(".")[0]}))
+                                                             "name": __import__("jam").host_name()}))
             B = int(r1["B"], 16)
             if not 1 < B < P - 1:
                 raise RuntimeError("ungültige antwort")

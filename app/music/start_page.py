@@ -21,8 +21,22 @@ CHIP_DE = {"relax": "entspannen", "workout": "workout", "energize": "power", "fe
 
 def chip_name(name):
     return CHIP_DE.get(name.lower(), name.lower())
+
+
+def own_home(rec, disc, again, mix):
+    """Eigene Regale der Startseite: entdecken weit oben (nach „zuletzt gehört“), aber nicht ganz oben."""
+    own = []
+    if rec:
+        own.append(("󰋚 zuletzt gehört", [("song", t) for t in rec]))
+    pick = list({t["videoId"]: t for t in disc + again}.values())[:15]
+    if pick:
+        own.append((DISC[0], [("song", t) for t in pick]))
+    if len(mix) >= 5:
+        own.append(("󰡉 freund·innen-mix der woche", [("song", t) for t in mix]))
+    return own
 TILE = 92           # px je Kästchen (Raster bleibt links und klein, rechts daneben „freund·innen hören“)
 SCROLL_SHELVES = 2  # nur so viele Regale zum seitlichen Wischen, der Rest als kurze Listen (2 Spalten)
+DISC = ("󰒊 entdecken", "__disc__")   # eigener Chip: „entdecken“ im Stil der Startseite (Raster + Regale)
 CACHE = os.path.join(engine.DATA, "start-cache.json")      # letzte Startseite: erscheint sofort, statt ~15 s leer
 
 
@@ -96,6 +110,7 @@ class StartMixin:
 
         self.st_quick = tui.Panel("󰝚 schnellauswahl")
         self.st_info = label("lädt …", "dim", hexpand=True, ellipsize=True)
+        self.st_info.set_max_width_chars(16)          # Breite gibt das Raster vor, nicht der Hinweistext
         self.st_dots = label("", "accent")
         self.st_new = tui.Button("󰑐 neu", lambda: self.st_load(force=True), tooltip="Neu laden lassen")
         self.st_quick.body.append(hbox(self.st_info, tui.Button("‹", lambda: self.st_page(-1), tooltip="vorige Seite"), self.st_dots,
@@ -115,6 +130,7 @@ class StartMixin:
         self.st_quick.body.append(self.st_stack)
         self.st_quick.set_hexpand(False)
         self.st_live = tui.Panel("󰀄 freund·innen hören")
+        self._st_link(self.st_live, "󰀄 freund·innen hören", lambda: self.show_tab("friends"))
         self.st_live.set_hexpand(True)
         self.st_live_box = vbox(spacing=2)
         self.st_live.body.append(self.st_live_box)
@@ -150,6 +166,13 @@ class StartMixin:
         cache = self.st_moods.get(sel[0]) if sel else self.st_home
 
         def work():
+            import discover
+            if sel == DISC:                    # entdecken: Raster aus „neu für dich“, darunter mehr + wiederentdecken
+                rows = list(journal.load())
+                fresh = discover.fresh(music, rows, force=force)
+                own = [s for s in (("󰒊 mehr für dich", [("song", t) for t in fresh[27:]]),
+                                   ("󰑖 wiederentdecken", [("song", t) for t in again_tracks(rows)])) if s[1]]
+                return [], None, fresh[:27], own, [], self._st_fetch(fresh[:27], own)
             if cache is not None and not force and time.time() - cache[0] < 30 * 60:
                 shelves, chips = cache[1], None
             else:
@@ -157,15 +180,11 @@ class StartMixin:
             own = []
             if sel is None:
                 rows = list(journal.load())
-                rec = recent_tracks(rows)
-                if rec:
-                    own.append(("󰋚 zuletzt gehört", [("song", t) for t in rec]))
-                mix = fr.weekly_mix() if fr is not None else []
-                if len(mix) >= 5:
-                    own.append(("󰡉 freund·innen-mix der woche", [("song", t) for t in mix]))
-                ag = again_tracks(rows)
-                if ag:
-                    own.append(("󰑖 wiederentdecken", [("song", t) for t in ag]))
+                try:
+                    disc = discover.fresh(music, rows)
+                except Exception:  # noqa: BLE001 – Startseite kommt trotzdem
+                    disc = []
+                own = own_home(recent_tracks(rows), disc, again_tracks(rows), fr.weekly_mix() if fr is not None else [])
             yt = []
             for sh in shelves:
                 items = [x for x in map(item_of, sh.get("contents") or []) if x]
@@ -184,24 +203,7 @@ class StartMixin:
             seen = set()
             grid = [t for t in grid if not (t["videoId"] in seen or seen.add(t["videoId"]))][:27]
             rest = [s for s in yt if s is not quick]
-            # Bilder vorab (parallel), damit die Seite in einem Rutsch erscheint
-            urls = {t["videoId"]: t.get("thumb") for t in grid}
-            for _n, items in own + rest[:8]:
-                for x in items[:14]:
-                    k = x[1]["videoId"] if x[0] == "song" else x[1]
-                    urls[k] = x[1].get("thumb") if x[0] == "song" else x[4]
-            pics = {}
-
-            def one(kv):
-                k, u = kv
-                url = big_thumb(u, 226) if u else None
-                try:
-                    return k, fetch_pixbuf(url) if url else None
-                except Exception:  # noqa: BLE001
-                    return k, None
-            with ThreadPoolExecutor(8) as ex:
-                for k, pb in ex.map(one, [kv for kv in urls.items() if kv[0] not in self.st_pics]):
-                    pics[k] = pb
+            pics = self._st_fetch(grid, own + rest[:8])
             return shelves, chips, grid, own, rest, pics
 
         def done(res):
@@ -219,7 +221,7 @@ class StartMixin:
             if chips:
                 self.st_chips = chips
             self.st_fill_chips()
-            self.st_quick.set_title(f"󰝚 {chip_name(sel[0])}" if sel else "󰝚 schnellauswahl")
+            self.st_quick.set_title("󰒊 neu für dich" if sel == DISC else f"󰝚 {chip_name(sel[0])}" if sel else "󰝚 schnellauswahl")
             self.st_info.set_label("antippen = radio · rechtsklick = menü" if grid else "nichts da")
             self.st_fill_grid(grid)
             self.st_fill_shelves(own + rest[:8] if sel is None else rest)
@@ -232,6 +234,44 @@ class StartMixin:
                     pass
         tui.background(work, done=done)
 
+    def _st_fetch(self, grid, shelves):
+        """Bilder vorab (parallel), damit die Seite in einem Rutsch erscheint."""
+        urls = {t["videoId"]: t.get("thumb") for t in grid}
+        for _n, items in shelves:
+            for x in items[:14]:
+                k = x[1]["videoId"] if x[0] == "song" else x[1]
+                urls[k] = x[1].get("thumb") if x[0] == "song" else x[4]
+        pics = {}
+
+        def one(kv):
+            k, u = kv
+            url = big_thumb(u, 226) if u else None
+            try:
+                return k, fetch_pixbuf(url) if url else None
+            except Exception:  # noqa: BLE001
+                return k, None
+        with ThreadPoolExecutor(8) as ex:
+            for k, pb in ex.map(one, [kv for kv in urls.items() if kv[0] not in self.st_pics]):
+                pics[k] = pb
+        return pics
+
+    def _st_link(self, panel, title, fn):
+        """Überschrift antippen → passende Seite („›“ als Hinweis)."""
+        panel.set_title(f"{title}  ›")
+        panel.head.set_cursor_from_name("pointer")
+        g = Gtk.GestureClick()
+        g.connect("released", lambda *_: fn())
+        panel.head.add_controller(g)
+
+    def _st_target(self, title):
+        if title.startswith("󰋚"):
+            return lambda: self.open_detail("history", "")
+        if title == DISC[0]:
+            return lambda: self.st_pick(DISC)
+        if title[:1] in "󰀄󰡉":
+            return lambda: self.show_tab("friends")
+        return None
+
     # ----- Chips -----
     def st_fill_chips(self):
         tui.clear(self.st_chip_box)
@@ -240,7 +280,7 @@ class StartMixin:
         if sel is None:
             b.add_css_class("active")
         self.st_chip_box.append(b)
-        for name, params in self.st_chips:
+        for name, params in [DISC] + list(self.st_chips):
             b = tui.Button(("■ " if sel == name else "") + chip_name(name), lambda c=(name, params): self.st_pick(None if self.st_sel and self.st_sel[0] == c[0] else c))
             if sel == name:
                 b.add_css_class("active")
@@ -252,7 +292,23 @@ class StartMixin:
         self.st_load()
 
     # ----- 3×3-Raster -----
+    def st_fit(self, width):
+        """Raster füllt seinen Kasten: Kästchengröße folgt der Fensterbreite (Raster ≈ 60 %, daneben „freund·innen hören“)."""
+        side = max(TILE, min(200, int((width * 0.6 - 56) / 3 - 8)))
+        if side == getattr(self, "st_side", side):        # noch nicht gebaut oder unverändert
+            return
+        self.st_side = side
+        for cell in self.st_cells:
+            cell._pic.side = side
+            cell._pic.set_content_width(side)
+            cell._pic.set_content_height(side)
+            for lb in cell._lbls:
+                lb.set_size_request(side + 8, -1)
+                lb.set_max_width_chars(max(6, side // 8))
+
     def st_fill_grid(self, tracks):
+        if self.get_width() > 0:
+            self.st_fit(self.get_width())
         for c in list(self._children_of(self.st_stack)):
             self.st_stack.remove(c)
         self.st_grid_tracks = tracks
@@ -329,8 +385,12 @@ class StartMixin:
                            column_spacing=10, row_spacing=10)
         for n, (title, items) in enumerate(shelves):
             panel = tui.Panel(title.lower())
+            fn = self._st_target(title)
+            if fn is not None:
+                self._st_link(panel, title.lower(), fn)
             songs = [x[1] for x in items if x[0] == "song"]
-            src = ("start", title.split(" ", 1)[-1] if title[:1] in "󰋚󰀄󰑖" else title)
+            src = ("entdecken" if title[:1] in "󰒊󰑖" and self.st_sel == DISC or title == DISC[0] else "start",
+                   title.split(" ", 1)[-1] if title[:1] in "󰋚󰀄󰑖󰒊" else title)
             if n < SCROLL_SHELVES:
                 row = hbox(spacing=10)
                 row.set_halign(Gtk.Align.START)

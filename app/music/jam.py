@@ -126,7 +126,17 @@ def person_id():
 
 
 def host_name():
-    return (socket.gethostname().split(".")[0] or "pc").lower()
+    """Anzeigename dieses Geräts (nur zum Unterscheiden der eigenen Geräte): selbst gewählt, sonst „<anmeldename> pc“, ohne Konto der Rechnername."""
+    own = (engine.setting("device_name") or "").strip().lower()
+    if own:
+        return own[:30]
+    try:
+        import account
+        a = account._ACCT
+        who = (a.name if a is not None and a.on else "") or ""
+    except Exception:  # noqa: BLE001
+        who = ""
+    return f"{who} pc" if who else (socket.gethostname().split(".")[0] or "pc").lower()
 
 
 def jam_title():

@@ -852,6 +852,7 @@ class TuiWindow(Gtk.ApplicationWindow):
         self.theme = Theme.get()
         self.on_refresh = None
         self.on_tab = None
+        self.on_escape = None       # → True, wenn die App Esc selbst verbraucht hat
 
         top = hbox(spacing=2)
         top.add_css_class("topbar")
@@ -1011,6 +1012,8 @@ class TuiWindow(Gtk.ApplicationWindow):
         focus = self.get_focus()
         in_entry = isinstance(focus, (Gtk.Text, Gtk.Entry, Gtk.TextView))      # auch mehrzeilige Felder (Chat): Tastenkürzel nicht auslösen
         if kv == Gdk.KEY_Escape:
+            if self.on_escape and self.on_escape():   # App schließt erst eigene Ebenen (Editor, Ansicht)
+                return True
             if in_entry:
                 self.set_focus(None)
             elif self.ESC_CLOSES:

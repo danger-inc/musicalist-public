@@ -148,17 +148,17 @@ class FriendsMixin:
         f = self.fr
         if f is None or getattr(self, "_name_dlg", None) is not None:
             return
-        dlg = Gtk.Window(title="nutzername", modal=True, transient_for=self if isinstance(self, Gtk.Window) else None, resizable=False)
+        dlg = Gtk.Window(title="anmeldename", modal=True, transient_for=self if isinstance(self, Gtk.Window) else None, resizable=False)
         if first:
             dlg.set_deletable(False)
         dlg.set_default_size(380, 10)
         box = vbox(spacing=8)
         for m in ("top", "bottom", "start", "end"):
             getattr(box, f"set_margin_{m}")(16)
-        box.append(label("wähle deinen nutzernamen" if first else "nutzernamen ändern", "accent"))
-        box.append(label("so finden dich deine freunde. 3–20 zeichen: buchstaben, ziffern, . _ -  \n"
-                         "gekoppelte geräte (handy/pc) teilen sich denselben namen.", "dim", wrap=True))
-        e = tui.Entry("nutzername", text=f.name if (f.named and not first) else "")
+        box.append(label("wähle deinen anmeldenamen" if first else "anmeldenamen ändern", "accent"))
+        box.append(label("damit meldest du dich an, und so finden dich freund·innen. 3–20 zeichen: buchstaben, ziffern, . _ -  \n"
+                         "alle deine geräte (handy/pc) nutzen denselben namen.", "dim", wrap=True))
+        e = tui.Entry("anmeldename", text=f.name if (f.named and not first) else "")
         status = label("", "dim", wrap=True)
         ok = tui.Button("festlegen")
 
@@ -174,7 +174,7 @@ class FriendsMixin:
                     return
                 self._name_dlg = None
                 dlg.destroy()
-                self.say(f"nutzername: {f.name}")
+                self.say(f"anmeldename: {f.name}")
                 self.fill_friends()
                 GLib.timeout_add(400, self.ensure_account)
                 if getattr(self, "fr_name_lbl", None) is not None:
@@ -190,41 +190,42 @@ class FriendsMixin:
         box.append(e)
         box.append(status)
         box.append(row)
-        pe = getattr(self.p, "peers", None)
-        if first and pe is not None:
-            # schon ein Gerät mit musicalist (Handy/PC) mit Namen? Dann koppeln – gekoppelte Geräte teilen denselben Namen
+        ac = getattr(self.p, "account", None)
+        if first and ac is not None:
+            # schon ein Konto (anderes Gerät)? Anmelden statt neuen Namen wählen – der Anmeldename gilt auf allen Geräten
             box.append(label("— oder —", "dim"))
-            box.append(label("du hast musicalist schon auf einem anderen gerät? koppeln übernimmt dessen namen.\n"
-                             "dort: einstellungen → „handy koppeln“ (pc) bzw. „koppeln lassen“ (handy) – das zeigt adresse und code.", "dim", wrap=True))
-            addr = tui.Entry("adresse, z. b. 192.168.1.20")
-            code = tui.Entry("code, z. b. K7P2-QX9M")
+            box.append(label("du hast schon ein konto (z. b. auf dem handy)? oben den anmeldenamen, hier das passwort – "
+                             "freund·innen, chats und einstellungen kommen mit.", "dim", wrap=True))
+            pw = tui.Entry("passwort", password=True)
             pst = label("", "dim", wrap=True)
-            pb = tui.Button("󰌷 koppeln")
+            pb = tui.Button("󰍂 anmelden")
 
-            def pair(*_):
+            def login(*_):
                 pb.set_sensitive(False)
-                pst.set_label("koppelt …")
+                pst.set_label("meldet an …")
 
                 def work():
-                    pe.pair(addr.get_text().strip(), code.get_text())
-                    return self.fr.named
+                    m = ac.login(e.get_text(), pw.get_text())
+                    if not f.named:
+                        try:
+                            f.set_username(ac.name)
+                        except Exception:  # noqa: BLE001
+                            pass
+                    return m
 
                 def done(res):
                     pb.set_sensitive(True)
                     if isinstance(res, Exception):
                         pst.set_label(str(res))
-                    elif res:
-                        self._name_dlg = None
-                        dlg.destroy()
-                        self.say(f"gekoppelt – nutzername: {f.name}")
-                        self.fill_friends()
-                    else:
-                        pst.set_label("gekoppelt – aber das andere gerät hat noch keinen nutzernamen. leg dort zuerst einen fest.")
+                        return
+                    self._name_dlg = None
+                    dlg.destroy()
+                    self.say(res)
+                    self.fill_friends()
                 tui.background(work, done=done)
-            pb.connect("clicked", pair)
-            code.connect("activate", pair)
-            box.append(addr)
-            box.append(code)
+            pb.connect("clicked", login)
+            pw.connect("activate", login)
+            box.append(pw)
             box.append(pb)
             box.append(pst)
         dlg.set_child(box)
@@ -1052,11 +1053,14 @@ class FriendsMixin:
                             lambda on: (f.set_share(on), self.fill_friends()),
                             tooltip="Nur für Freunde, die du bestätigt hast."))
         sb.append(label("aus – niemand sieht etwas." if not f.share else "freunde sehen dein profil wie oben.", "dim", wrap=True))
-        sb.append(label("nutzername", "dim"))
+        sb.append(label("anmeldename", "dim"))
         nm = label("", "accent")
         nm.set_markup(f"<span size='x-large' weight='bold'>{GLib.markup_escape_text(f.name + self._crown_tag(f.name, True))}</span>")
         sb.append(nm)
-        sb.append(hbox(tui.Button("✎ ändern", self.ask_username), spacing=8))
+        if getattr(self.p, "account", None) is not None and self.p.account.on:
+            sb.append(label("ändern unter „konto & server“ (braucht das passwort).", "dim", wrap=True))
+        else:
+            sb.append(hbox(tui.Button("✎ ändern", self.ask_username), spacing=8))
         sb.append(label("freunde suchen dich mit diesem namen und schicken dir eine anfrage, die du bestätigst.", "dim", wrap=True))
         sb.append(label("umfang – was freunde sehen", "dim"))
         row = hbox(spacing=6)
@@ -1146,7 +1150,7 @@ class FriendsMixin:
             tui.background(fn, *args, done=done)
 
         if ac.on:
-            box.append(label(f"● angemeldet als {ac.name}", "accent"))
+            box.append(label(f"● anmeldename: {ac.name}", "accent"))
             box.append(label("gesichert und zwischen deinen geräten abgeglichen werden: freunde, einstellungen, hörprotokoll, chats. "
                              "das passwort steht nie auf diesem rechner – nur eine sitzung.", "dim", wrap=True))
             if ac.busy:
@@ -1157,7 +1161,14 @@ class FriendsMixin:
                             tui.Button("abmelden", lambda: run(lambda: (ac.logout(), "abgemeldet – das konto bleibt auf dem server")[1])), spacing=8))
             box.append(label("nachrichten an freunde und marmelade laufen über den server – geht er einmal nicht, nimmt musicalist automatisch ntfy.sh.",
                              "dim", wrap=True))
-            if getattr(self, "_acct_form", None) == "pw":
+            if getattr(self, "_acct_form", None) == "name":
+                nn, pw = tui.Entry("neuer anmeldename (3–20 zeichen: a–z, 0–9, . _ -)", text=ac.name), tui.Entry("passwort zur bestätigung", password=True)
+                box.append(nn)
+                box.append(pw)
+                box.append(hbox(tui.Button("umbenennen", lambda: run(lambda: (ac.rename(nn.get_text(), pw.get_text()), setattr(self, "_acct_form", None),
+                                                                              f"anmeldename: {ac.name} – freund·innen sehen den neuen namen")[2])),
+                                tui.Button("abbrechen", lambda: (setattr(self, "_acct_form", None), self._acct_fill())), spacing=8))
+            elif getattr(self, "_acct_form", None) == "pw":
                 old, new = tui.Entry("altes passwort", password=True), tui.Entry("neues passwort (mind. 10 zeichen)", password=True)
                 box.append(old)
                 box.append(new)
@@ -1171,7 +1182,8 @@ class FriendsMixin:
                 box.append(hbox(tui.Button("endgültig löschen", lambda: run(lambda: (ac.delete_from_server(pw.get_text()), "konto gelöscht")[1]), danger=True),
                                 tui.Button("abbrechen", lambda: (setattr(self, "_acct_form", None), self._acct_fill())), spacing=8))
             else:
-                box.append(hbox(tui.Button("passwort ändern", lambda: (setattr(self, "_acct_form", "pw"), self._acct_fill())),
+                box.append(hbox(tui.Button("✎ anmeldename ändern", lambda: (setattr(self, "_acct_form", "name"), self._acct_fill())),
+                                tui.Button("passwort ändern", lambda: (setattr(self, "_acct_form", "pw"), self._acct_fill())),
                                 tui.Button("konto löschen …", lambda: (setattr(self, "_acct_form", "del"), self._acct_fill()), danger=True), spacing=8))
         else:
             box.append(label("kein konto. mit einem konto bleiben freunde, chats und hörprotokoll beim gerätewechsel erhalten und "
@@ -1183,6 +1195,12 @@ class FriendsMixin:
             box.append(inv)
             box.append(hbox(tui.Button("neu anlegen", lambda: run(lambda: (ac.create(nm.get_text(), pw.get_text(), inv.get_text()), "konto angelegt")[1])),
                             tui.Button("ich habe schon eins – anmelden", lambda: run(lambda: ac.login(nm.get_text(), pw.get_text()))), spacing=8))
+        import jam as jm
+        box.append(label("anzeigename dieses geräts", "dim"))
+        dn = tui.Entry(jm.host_name(), text=engine.setting("device_name") or "")
+        box.append(hbox(dn, tui.Button("speichern", lambda: (engine.set_setting("device_name", dn.get_text().strip().lower()[:30]),
+                                                             say(f"anzeigename: {jm.host_name()}"))), spacing=8))
+        box.append(label("nur für deine eigenen geräte, z. b. „flo laptop“ – steht in der marmelade und in der geräteliste. leer = automatisch.", "dim", wrap=True))
         srv = tui.Entry("server-adresse", text=ac.st.get("server") or "")
         srv.set_placeholder_text("server-adresse (leer = standard)")
         box.append(label("server", "dim"))
