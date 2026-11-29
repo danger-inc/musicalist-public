@@ -316,8 +316,7 @@ class FriendsMixin:
     def _fr_changed(self):
         if self.friends_visible():
             self.fill_friends()
-        if hasattr(self, "st_live_box"):
-            self.st_fill_live()            # Startseite: „freund·innen hören“ aktuell halten
+        self.st_fill_live()                # Startseite: „freund·innen hören“ aktuell halten
         f, cur = self.fr, self.p.current
         if f is not None and cur:          # „hört gerade dasselbe wie du“: einmal je Person und Titel
             seen = self.__dict__.setdefault("_same_seen", set())

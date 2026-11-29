@@ -2,6 +2,16 @@
 
 <!-- Regeln: nur, was Nutzende in der App sehen oder tun können. Nicht hinein: Server-Seite (Verwaltung, Admin, was der Betreiber tun kann, stille Uploads/Kürzungen), Fehlersuche/Diagnose für den Entwickler, interne Umbauten. -->
 
+## 2.12.0 (2026-11-29)
+- **Schneller:** ein angeklickter Titel spielt nach Sekundenbruchteilen statt mehreren Sekunden; weiter (`n`) wechselt sofort, weil der nächste Titel schon bereitliegt.
+- **Neue Aufteilung wie in der Handy-App:** im breiten Fenster steht „jetzt“ dauerhaft rechts, links blätterst du durch Startseite, Warteschlange, Bibliothek und Suche. Im schmalen Fenster gibt es auf allen anderen Seiten unten einen Mini-Player.
+- **„jetzt“ aufgeräumt:** großes Titelbild, drei große Knöpfe, darunter ein Raster nur aus Symbolen (Name beim Überfahren). Die Marmelade öffnet sich über 󰀂 oben.
+- **Startseite wie YT Music:** alle Regale zum seitlichen Blättern (‹ ›), neu dabei „freund·innen hören“, „neu von deinen künstler·innen“ und „künstler·innen, die zu dir passen“. Album-Cover statt Videostandbildern.
+- **Schnellauswahl** mischt YouTubes Vorschläge mit Radios deiner Lieblingstitel und Entdeckungen; „neu“ zeigt sofort andere Titel.
+- **Radio** arbeitet die Liste von YouTube der Reihe nach ab: Entferntes kommt nicht wieder, Mixe und Bearbeitungen fliegen raus, nie mehr als zwei Titel derselben Person hintereinander.
+- **Live-Spektrum** läuft flüssig im Bildschirmtakt und ruckelt beim Titelwechsel nicht mehr.
+- **Bibliothek:** deine Sammlung steht oben, die Schnellauswahl unten (Reihenfolge über 󰏫 änderbar).
+
 ## 2.11.0 (2026-11-23)
 - **Entdecken auf der Startseite:** neues Regal „entdecken“ gleich unter „zuletzt gehört“ – Titel, die zu deinem Hören passen und die du noch nicht kennst. Oben gibt es dazu den Knopf „entdecken“: Raster mit neuem für dich, darunter „wiederentdecken“.
 - **Überschriften anklicken:** Kästen mit › führen zur passenden Seite (zuletzt gehört → Verlauf, entdecken, Freund·innen).

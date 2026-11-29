@@ -1,7 +1,7 @@
 # musicalist – Oberfläche: Hauptfenster (Tabs jetzt/warteschlange/bibliothek/lyrics/visuals/suchen) und die
 # Vorschau-Karte unten mittig (erscheint, wenn die Maus an den unteren Bildschirmrand in der Mitte fährt).
 # Alles im TUI-Stil aus ../tui.py: Cover als Braille-Pixelbild, Spektrum aus ▁▂▃▅▇ (cava), ■-Regler.
-import json, os, re, socket, subprocess, threading, time
+import json, math, os, re, socket, subprocess, threading, time
 
 import gi
 gi.require_version("GdkPixbuf", "2.0")
@@ -27,7 +27,7 @@ import verlauf
 import visuals
 from rows import track_row, coll_row, artist_link
 from widgets import (Layer, Cover, DotCover, big_thumb, fetch_pixbuf, dither, braille, halftone, placeholder,
-                     preview_supported, DESK_POS, TICKS, DOTS, BAYER)
+                     preview_supported, DotThumb, DESK_POS, TICKS, DOTS, BAYER)
 import rows
 from settings_page import SettingsMixin
 from queue_page import QueueMixin
@@ -55,7 +55,12 @@ button.ctl { font-size: 18px; padding: 2px 12px; }
 button.iconact { padding: 3px 16px; }
 button.iconact label { font-size: 17px; }
 button.ctl label { font-size: 18px; }
-button.ctl.play label { font-size: 22px; }
+.now-ctl button.ctl { padding: 7px 0; }
+.now-ctl button.ctl label { font-size: 22px; }
+.now-ctl button.ctl.play { background-color: @primary; border-color: @primary; }
+.now-ctl button.ctl.play label { font-size: 24px; color: @on_primary; }
+flowbox.opts.grid button.tbtn { padding: 5px 0; }
+flowbox.opts.grid button.tbtn label { font-size: 16px; }
 .lyric { font-size: 16px; color: alpha(@foreground, 0.5); padding: 4px 24px; }
 .lyric.now { color: @primary; font-size: 21px; }
 .lyric.past { color: alpha(@foreground, 0.28); }
@@ -115,10 +120,8 @@ window.preview { background: none; backdrop-filter: blur(10px); }
 .pcard .src-sep { border-top: 1px solid alpha(@primary, 0.25); padding-top: 10px; }
 .pcard button.mini { padding: 0 4px; }
 /* Kopfleiste im aktuellen -ist-Stil (wie notist): umrandete Symbolknöpfe, aktiver Tab mit Namen */
-button.npchip { background: none; border: 1px solid transparent; box-shadow: none; padding: 1px 8px;
-    border-radius: 4px; color: alpha(@foreground, 0.75); min-height: 0; outline: none; }
-button.npchip:hover { border-color: alpha(@primary, 0.55); background-color: alpha(@primary, 0.10); color: @foreground; }
-button.npchip .accent { color: @primary; }
+.mini-player { border: 1px solid alpha(@primary, 0.45); border-radius: 6px; padding: 5px 8px 3px 5px; margin-top: 6px; }
+.mini-player button.ctl { padding: 2px 10px; }
 button.ibtn, menubutton.ibtn > button { min-width: 0; min-height: 0; padding: 1px 7px; }
 menubutton.ibtn { padding: 0; }
 button.ibtn.ibtn-wide { padding: 1px 12px; min-width: 30px; }
@@ -191,7 +194,6 @@ class Cava:
         self.latest, self.last_t, self.scheduled = [], 0.0, False
         self.player = None             # für das eingebaute Spektrum (attach)
         GLib.timeout_add(250, self.watchdog)
-        GLib.timeout_add(40, self.pump)                  # 25 Bilder/s
         self.cfg = RUNTIME + "/rice-music-cava.conf"
         self.source = "auto"            # Eingabe: „auto“ (Standard-Ausgang) oder eine eigene stumme Soundkarte (Marmelade, Gast ohne Ton)
         self._saved_method = None
@@ -225,7 +227,7 @@ source = {self.source}
 method = raw
 raw_target = /dev/stdout
 data_format = ascii
-ascii_max_range = 16
+ascii_max_range = 1000
 bar_delimiter = 59
 frame_delimiter = 10
 [smoothing]
@@ -288,16 +290,14 @@ noise_reduction = 70
         return False
 
     def push(self, vals):
-        """Aus jedem Thread: nur den neuesten Wert ablegen. Ausgeliefert wird vom Takt im Hauptthread (pump) –
-        pro Wert ein idle_add aus dem Lese-Thread kam unter GTK 4.14 nur ~3× pro Sekunde durch (Spektrum ruckelte)."""
+        """Aus jedem Thread: neuesten Wert ablegen und sofort ausliefern (höchstens ein Aufruf gleichzeitig). Mit normaler
+        Priorität – als Leerlauf-Aufruf kam er unter GTK 4.14 nur ~3× pro Sekunde durch. Ein eigener 40-ms-Takt verschluckte
+        regelmäßig Bilder von cava (33 ms)."""
         with self.lock:
             self.latest, self.last_t = vals, time.monotonic()
-            self.scheduled = True
-
-    def pump(self):
-        if self.scheduled and self.listeners:
-            self.deliver()
-        return True
+            first, self.scheduled = not self.scheduled, True
+        if first:
+            GLib.idle_add(self.deliver, priority=GLib.PRIORITY_DEFAULT)
 
     def set_playing(self, on):
         if bool(on) != self.playing:
@@ -337,7 +337,7 @@ noise_reduction = 70
         # früher konnte die Anzeige dadurch für immer stehen bleiben).
         for line in proc.stdout:
             try:
-                vals = [int(v) for v in line.strip().strip(";").split(";")]
+                vals = [int(v) / 62.5 for v in line.strip().strip(";").split(";")]      # 0–1000 → 0–16, fein abgestuft
             except ValueError:
                 continue
             if self.source == "auto" and engine.setting("cava_method") != self.method:      # läuft: diese Methode beim nächsten Mal zuerst
@@ -364,17 +364,42 @@ class Spectrum(Gtk.DrawingArea):
     """Live-Spektrum aus Blockzeichen-Stufen (▁▂▃▄▅▆▇█, je Zeile 8 Stufen). Gezeichnet statt als Text,
     damit es sich jeder Fensterbreite anpasst. Ohne Ton: gedimmte Grundlinie ▁▁▁▁."""
 
+    EASE = 0.035          # Sekunden, in denen die Balken etwa zwei Drittel des Weges schaffen
+
     def __init__(self, rows=2, cell=9, height=None, flush=False):
         super().__init__(hexpand=True)
         self.rows, self.cell, self.flush = rows, cell, flush
         self.row_h = (height or rows * 16) / rows
         self.set_content_height(int(self.row_h * rows))
-        self.vals = []
+        self.vals, self.target = [], []
+        self._tick, self._t = 0, 0
         self.set_draw_func(self._draw)
 
     def set_vals(self, vals):
-        self.vals = vals or []
+        """Neue Höhen: die Balken gleiten im Takt des Bildschirms dorthin (gleichmäßig, auch wenn ein Wert mal später kommt)."""
+        self.target = vals or [0] * len(self.vals)
+        if len(self.vals) != len(self.target):
+            self.vals = [0.0] * len(self.target)
+        if not self._tick and self.get_mapped():
+            self._t = 0
+            self._tick = self.add_tick_callback(self._step)
+
+    def _step(self, _w, clock):
+        now = clock.get_frame_time()
+        dt = min(0.1, (now - self._t) / 1e6) if self._t else 1 / 60
+        self._t = now
+        k = 1 - math.exp(-dt / self.EASE)
+        rest = 0.0
+        for i, t in enumerate(self.target):
+            d = t - self.vals[i]
+            rest = max(rest, abs(d))
+            self.vals[i] += d * k
         self.queue_draw()
+        if rest > 0.05 and self.get_mapped():
+            return True
+        self.vals = list(self.target)
+        self._tick = 0
+        return False
 
     def set_height(self, h):
         self.rows = max(1, round(h / 16))
@@ -389,20 +414,23 @@ class Spectrum(Gtk.DrawingArea):
         vals, m = self.vals, len(self.vals)
         bw = self.cell - 2
         step = (width - bw) / (n - 1)   # flush: erster/letzter Balken genau an den Rändern
+        unit = self.row_h / 8
+        px = self.get_scale_factor()
+        low = []
+        cr.set_source_rgba(p.red, p.green, p.blue, 1.0)
         for i in range(n):
             v = vals[min(m - 1, int(i * m / n))] if m else 0
-            eighths = round(v / 16 * self.rows * 8)  # cava liefert 0–16
             x = i * step if self.flush else x0 + i * self.cell + 1
-            if eighths <= 0:
-                cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.18)
-                cr.rectangle(x, height - self.row_h / 8, bw, self.row_h / 8)
-                cr.fill()
-                continue
-            h = eighths / 8 * self.row_h
-            # oben heller Akzent, unten volle Farbe – wie die btop-Graphen
-            cr.set_source_rgba(p.red, p.green, p.blue, 1.0)
-            cr.rectangle(x, height - h, bw, h)
-            cr.fill()
+            h = round(v / 16 * self.rows * self.row_h * px) / px       # cava liefert 0–16, die Höhe folgt stufenlos
+            if h < unit:
+                low.append(x)
+            else:
+                cr.rectangle(x, height - h, bw, h)
+        cr.fill()
+        cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.18)
+        for x in low:
+            cr.rectangle(x, height - unit, bw, unit)
+        cr.fill()
 
 
 
@@ -444,7 +472,7 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         self.build_header()
         self.add_changelog("musicalist", os.path.dirname(os.path.realpath(__file__)))
         GLib.timeout_add_seconds(25, self._update_tick, True)           # „ab und an“ nach Updates sehen → Popup
-        self.header_extra.reorder_child_after(self.changelog_btn, self.np_chip)
+        self.header_extra.reorder_child_after(self.changelog_btn, None)
         if getattr(self, "update_btn", None):
             self.header_extra.reorder_child_after(self.update_btn, self.changelog_btn)
 
@@ -476,6 +504,8 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         self.spec = Spectrum(rows=2, cell=9, height=34)
         self.spec.set_margin_top(6)
         self.spec.set_tooltip_text("live-spektrum")
+        self.build_side()
+        self.content.append(self.mini)
         self.content.append(self.spec)
 
         # 2-Finger-Zurück (swipe.py, Seitenstapel): Kette endet immer auf Seite 1 „jetzt“
@@ -485,7 +515,8 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
                                      blocked=lambda w: isinstance(w, tui.Meter),
                                      where=self.nav_where, target=self.nav_target,
                                      goto=self.nav_goto)
-        self.content.prepend(self.swipe.widget)
+        self.swipe.widget.set_hexpand(True)
+        self.content.prepend(hbox(self.swipe.widget, self.side, spacing=0, vexpand=True))
         # Hörverlauf-Leiste am rechten Rand (verlauf.py) um den ganzen Inhalt
         root = self.root
         root.remove(self.content)
@@ -495,6 +526,7 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         root.insert_child_after(self.drawer.widget, self.topbar)
         self.drawer.set_enabled(engine.setting("history"))
         self.show_tab("now")
+        self.sync_jam()
         self.update_tab_labels()
         self.nav_track_scroll()
         self.attach_pixel_menu(self.cover)        # Rechtsklick auf das Titelbild-Raster = Rastereinstellungen
@@ -576,14 +608,9 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
             if tid in self.HIDDEN_TABS:
                 b.set_visible(False)
         self.fill_hints()
-        # was läuft – nur wenn nicht auf Seite 1 und genug Platz
-        self.np_chip = Gtk.Button(focus_on_click=False, tooltip_text="läuft – zu ¹ jetzt")
-        self.np_chip.add_css_class("npchip")
-        self.np_chip_lbl = label("", ellipsize=True)
-        self.np_chip_lbl.set_max_width_chars(30)
-        self.np_chip.set_child(hbox(label("󰝚", "accent"), self.np_chip_lbl, spacing=6))
-        self.np_chip.connect("clicked", lambda *_: self.show_tab("now"))
-        self.header_extra.append(self.np_chip)
+        self.jam_btn = tui.Button("󰀂", lambda: self.toggle_jam(), tooltip="marmelade – zusammen hören")
+        self.jam_btn.add_css_class("ibtn")
+        self.header_extra.append(self.jam_btn)
         # Konto
         self.acct_lbl = label("󰀄 ○")
         self.acct_btn = Gtk.MenuButton(child=self.acct_lbl, tooltip_text="konto", valign=Gtk.Align.CENTER)
@@ -614,11 +641,11 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         self.header_extra.append(self.gear_btn)
 
     # Tastenhinweise unten: breit alle, halbes Fenster die wichtigsten, schmal keine; ? zeigt immer alle
-    HINTS = [(0, "alt+1-4", "tab"), (1, "leer", "play"), (1, "n/p", "weiter/zurück"), (1, "/", "suche"),
+    HINTS = [(0, "alt+1-5", "tab"), (1, "leer", "play"), (1, "n/p", "weiter/zurück"), (1, "/", "suche"),
              (0, "l", "♥"), (0, "a", "playlist"), (1, "?", "alle tasten")]
     KEYS = [("leertaste", "play / pause"), ("n · p", "nächster / voriger titel"), ("← →", "5 s spulen"),
             ("+ −", "lauter / leiser"), ("l · d", "gefällt mir / gefällt mir nicht"), ("t", "fernseher-modus an / aus"), ("a", "titel zu playlist hinzufügen"),
-            ("alt + 1 – 4", "tabs wechseln"), ("bild↑ · bild↓", "analyse: früherer / späterer zeitraum"),
+            ("alt + 1 – 5", "tabs wechseln"), ("bild↑ · bild↓", "analyse: früherer / späterer zeitraum"),
             ("w · m · j · g", "analyse: woche / monat / jahr / gesamt"), ("/", "suchen (tab übernimmt den 1. vorschlag)"), ("h", "hörverlauf-leiste"),
             (",", "einstellungen"), ("[ ]", "lyrics früher / später"), ("k", "karaoke (vollbild)"), ("s", "sleep-timer"), ("e", "klang: equalizer / überblenden"), ("v · f", "visuals: modus / vollbild"),
             ("rechtsklick", "mehr zu jedem titel"), ("q", "schließen"), ("?", "diese liste"),
@@ -769,15 +796,12 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         for tid, (name_lbl, icon_lbl) in self.tab_names.items():
             name_lbl.set_visible(tid == cur and self.tier < 2)
             name_lbl.set_margin_start(5)
-        chip = (self.p.current is not None and cur != "now" and not self.focus_mode
-                and (self.tier == 0 or cur in self.HIDDEN_TABS))      # Seiten ohne Reiter: Weg zurück nach „jetzt“
-        self.np_chip.set_visible(chip)
 
     def set_tier(self, tier):
         if tier == self.tier:
             return
         self.tier = tier
-        self.brand_lbl.set_label("󰝚" if tier >= 2 else "󰝚 musicalist")
+        self.brand_lbl.set_label("󰝚" if tier >= 1 else "󰝚 musicalist")
         self.changelog_btn.set_visible(tier <= 1)          # auch im halben Fenster
         if getattr(self, "update_btn", None):
             self.update_btn.set_visible(tier <= 1)
@@ -789,7 +813,6 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         for chk in (self.hover_chk, self.bg_chk, self.hist_chk):
             chk.text.set_wrap(tier >= 1)
         self.apply_hints()
-        self.set_ctl_narrow(tier >= 2)
         self.visuals.set_narrow(tier >= 2)
         self.drawer.set_narrow(tier >= 2)
         self.update_track_labels()
@@ -856,7 +879,7 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         skip, self._nav_skip = self._nav_skip, False
         if loc == self.nav_cur:
             return False
-        if loc == ("tab", "now"):
+        if loc == ("tab", self.home_tab()):
             self.nav_back = []                 # Seite 1 ist immer das Ende der Zurück-Kette
         elif not skip and (not self.nav_back or self.nav_back[-1] != self.nav_cur):
             self.nav_back.append(self.nav_cur)
@@ -865,7 +888,7 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         return False
 
     def nav_can_back(self):
-        return self.focus_mode or self.nav_loc() != ("tab", "now")
+        return self.focus_mode or self.nav_loc() != ("tab", self.home_tab())
 
     def _nav_next(self, pop):
         cur = self.nav_loc()
@@ -874,7 +897,7 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
             loc = stack.pop()
             if loc != cur:
                 return loc
-        return ("tab", "now")
+        return ("tab", self.home_tab())
 
     def nav_target(self):
         loc = self._nav_next(pop=False)
@@ -1018,6 +1041,7 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
                 self._tv_cookie = 0
         self.sync_cava()
         self.apply_hints()
+        self.sync_side()
         self.schedule_relayout()
         self.update_tab_labels()
 
@@ -1035,6 +1059,8 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
     def show_tab(self, tid):
         if getattr(self, "tv_on", False):
             self.tv_mode(False)
+        if tid == "now" and self.two:          # steht rechts ohnehin
+            tid = "start" if not self.current_tab() else self.current_tab()
         tui.TuiWindow.show_tab(self, tid)
         if tid == "lib" and getattr(self, "library_stale", False) and getattr(self, "account", None):
             self.library_stale = False
@@ -1055,6 +1081,7 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         self.visuals.full_btn.set_visible(not on)
         self.visuals.hint.set_label("esc zurück" if on else "v modus · f vollbild")
         (self.fullscreen if on else self.unfullscreen)()
+        self.sync_side()
         self.schedule_relayout()
         self.update_tab_labels()
 
@@ -1077,38 +1104,27 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         self.info = label("", "dim", ellipsize=True)
         self.like_btn = tui.Button("", lambda: self.p.like(), tooltip="Gefällt mir (l)")
         self.dislike_btn = tui.Button("󰔒", lambda: self.p.dislike(), tooltip="Gefällt mir nicht – kommt nicht mehr im Radio (d)")
-        self.radio_btn = tui.Button("󰐹 radio", lambda: (self.p.start_radio(), self.say("radio startet …")),
+        self.radio_btn = tui.Button("󰐹", lambda: (self.p.start_radio(), self.say("radio startet …")),
                                     tooltip="Ähnliche Titel als Warteschlange")
-        self.web_btn = tui.Button("↗ browser", self.open_web, tooltip="In YouTube Music öffnen")
+        self.web_btn = tui.Button("↗", self.open_web, tooltip="In YouTube Music öffnen")
         self.pl_btn = tui.Button("󰐒 playlist", lambda: self.songs.picker(self.pl_btn, [self.p.current]),
                                  tooltip="Zu einer Playlist hinzufügen (a)")
-        acts = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=8, row_spacing=6,
-                           max_children_per_line=6, homogeneous=False, halign=Gtk.Align.START)
-        acts.add_css_class("opts")
-        self.lyr_btn = tui.Button("󰍰 lyrics", lambda: self.show_tab("lyrics"), tooltip="Liedtext mitlesen")
-        self.vis_btn = tui.Button("󱑽 visuals", lambda: self.show_tab("visuals"), tooltip="Visualisierung zur Musik (Vollbild: f)")
-        for w in (self.radio_btn, self.web_btn, self.lyr_btn, self.vis_btn):
-            acts.append(w)
-        # Zeile 1: gefällt mir · gefällt mir nicht · playlist – nur als Symbol; Zeile 2: der Rest
+        self.lyr_btn = tui.Button("󰍰", lambda: self.show_tab("lyrics"), tooltip="Liedtext mitlesen")
+        self.vis_btn = tui.Button("󱑽", lambda: self.show_tab("visuals"), tooltip="Visualisierung zur Musik (Vollbild: f)")
         self.pl_btn.set_label("󰐒")
         for w in (self.like_btn, self.dislike_btn, self.pl_btn):
             w.add_css_class("iconact")
-        self.np_icons = hbox(self.like_btn, self.dislike_btn, self.pl_btn, spacing=8)
-        self.np_icons.set_halign(Gtk.Align.START)
-        self.np_icons.set_margin_top(4)
-        acts.set_margin_bottom(2)
-        self.np_gap = label("")
-        self.np_acts = acts
-        side = vbox(self.title, self.artist, self.album, self.np_gap, self.info, self.np_icons, acts, spacing=6, hexpand=True)
-        self.np_side = side
-        self.np_box = hbox(self.cover, side, spacing=18)
+        # wie am Handy: großes Titelbild, darunter Titel/Künstler/Album, daneben 󰔒 ♡ und „zu playlist“
+        self.np_icons = hbox(self.dislike_btn, self.like_btn, self.pl_btn, spacing=6)
+        self.np_icons.set_valign(Gtk.Align.CENTER)
+        self.np_side = hbox(vbox(self.title, self.artist, self.album, spacing=2, hexpand=True), self.np_icons, spacing=8)
+        self.cover.set_halign(Gtk.Align.CENTER)
+        self.np_box = vbox(self.cover, self.np_side, self.info, spacing=8)
         self.np_panel = tui.Panel("󰝚 läuft", self.np_box)
         page.append(self.np_panel)
         rc = Gtk.GestureClick(button=3)          # Rechtsklick auf „läuft“ = Menü zum aktuellen Titel
         rc.connect("pressed", lambda g, n, x, y: self.p.current and self.songs.menu(self.np_box, x, y, self.p.current))
         self.np_box.add_controller(rc)
-        side.set_valign(Gtk.Align.CENTER)
-
         self.pos_lbl = label("0:00", "mono-pct")
         self.dur_lbl = label("0:00", "mono-pct", xalign=1)
         self.seek = tui.Meter(1000, self.on_seek, mark=False, scroll="h")
@@ -1118,27 +1134,28 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         for b in (self.prev_btn, self.play_btn, self.next_btn):
             b.add_css_class("ctl")
         self.play_btn.add_css_class("play")
-        self.shuffle_btn = tui.Button("󰒝 mischen", self.p.shuffle_queue, tooltip="Warteschlange mischen")
+        self.shuffle_btn = tui.Button("󰒝", self.p.shuffle_queue, tooltip="Warteschlange mischen")
         self.repeat_btn = tui.Button("", self.p.cycle_repeat, tooltip="Wiederholen: aus / alle / eins")
         self.sleep_btn = tui.Button("󰒲", self.sleep_menu, tooltip="Sleep-Timer (s)")
         self.sound_btn = tui.Button("󰓃", self.sound_menu, tooltip="Klang: Equalizer und Überblendung (e)")
         self.auto_chk = tui.Check("autoplay", self.p.autoplay, self.set_autoplay,
                                   tooltip="Am Ende der Warteschlange ähnliche Titel weiterspielen")
         self.vol = tui.Meter(100, self.p.set_volume, focus_line=False)
-        self.vol.set_size_request(120, -1)
-        self.vol.set_hexpand(False)
+        self.vol.set_size_request(80, -1)
         self.vol_lbl = label("", "mono-pct", xalign=1)
-        opts = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=8, row_spacing=6,
-                           max_children_per_line=12, homogeneous=False, halign=Gtk.Align.START)
+        for b in (self.prev_btn, self.play_btn, self.next_btn):
+            b.set_hexpand(True)
+        opts = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=6, row_spacing=6, homogeneous=True, hexpand=True)
         opts.add_css_class("opts")
+        opts.add_css_class("grid")
         self.ctl_opts = opts
-        self._vol_box = hbox(label("󰕾", "accent"), self.vol, self.vol_lbl, spacing=8)
-        for w in (self.shuffle_btn, self.repeat_btn, self.sleep_btn, self.sound_btn, self.auto_chk, self._vol_box):
-            opts.append(w)
+        self._vol_box = hbox(label("󰕾", "accent"), self.vol, self.vol_lbl, spacing=8, hexpand=True)
         self.seek_box = hbox(self.pos_lbl, self.seek, self.dur_lbl, spacing=8, hexpand=True)
-        self.ctl_row = hbox(self.prev_btn, self.play_btn, self.next_btn, self.seek_box, spacing=8)
-        ctl = vbox(self.ctl_row, opts, spacing=10)
-        self.ctl_box = ctl
+        self.ctl_row = hbox(self.prev_btn, self.play_btn, self.next_btn, spacing=10, homogeneous=True)
+        self.ctl_long = hbox(spacing=12)           # autoplay + lautstärke (zu breit für das Raster)
+        self.ctl_box = vbox(self.seek_box, self.ctl_row, opts, self.ctl_long, spacing=10)
+        self.ctl_row.add_css_class("now-ctl")
+        ctl = self.ctl_box
         self.ctl_panel = tui.Panel("steuerung", ctl)
         page.append(self.ctl_panel)
 
@@ -1162,32 +1179,112 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         self.short = 0         # wie stark verdichtet (0 = alles zeigen)
         self._relayout_id = None
         self.add_page("now", page)
+        self.now_sw = self.stack.get_child_by_name("now")
 
-    def set_ctl_narrow(self, narrow):
-        """Sehr schmal: Zeitleiste in eine eigene Zeile unter Zurück/Play/Weiter."""
-        inrow = self.seek_box.get_parent() is self.ctl_row
-        if narrow and inrow:
-            self.ctl_row.remove(self.seek_box)
-            self.ctl_box.insert_child_after(self.seek_box, self.ctl_row)
-        elif not narrow and not inrow:
-            self.ctl_box.remove(self.seek_box)
-            self.ctl_row.append(self.seek_box)
+    # ---------- zwei Spalten (breit) / Mini-Player (schmal) wie in der Handy-App ----------
+    TWO_W = 980
+    two, jam_open = False, False
+
+    def build_side(self):
+        """Rechte Spalte (breite Fenster: dauerhaft „jetzt“) und Mini-Player (schmale Fenster, auf den anderen Seiten)."""
+        self.side = vbox()
+        self.side.set_visible(False)
+        self.side.set_hexpand(False)          # sonst erbt die Spalte das hexpand ihres Inhalts
+        self.side.set_margin_start(14)
+        self.mini_pic = DotThumb(44)
+        self.cover.on_pb = self.mini_pic.set_data
+        self.mini_title = label("", ellipsize=True)
+        self.mini_artist = label("", "dim", ellipsize=True)
+        face = Gtk.Button(child=hbox(self.mini_pic, vbox(self.mini_title, self.mini_artist, spacing=1, hexpand=True,
+                                                         valign=Gtk.Align.CENTER), spacing=10),
+                          hexpand=True, focus_on_click=False, tooltip_text="„jetzt“ öffnen")
+        face.add_css_class("rowhead")
+        face.connect("clicked", lambda *_: self.show_tab("now"))
+        rc = Gtk.GestureClick(button=3)
+        rc.connect("pressed", lambda g, n, x, y: self.p.current and self.songs.menu(face, x, y, self.p.current))
+        face.add_controller(rc)
+        self.mini_btns = [tui.Button("󰒮", self.p.prev, tooltip="Zurück (p)"), tui.Button("󰐊", self.p.toggle, tooltip="Play/Pause (Leertaste)"),
+                          tui.Button("󰒭", lambda: self.p.next(), tooltip="Weiter (n)")]
+        for b in self.mini_btns:
+            b.add_css_class("ctl")
+            b.set_focus_on_click(False)
+        self.mini_seek = tui.Meter(1000, self.on_seek, mark=False, scroll="h", small=True, focus_line=False)
+        self.mini = vbox(hbox(face, *self.mini_btns, spacing=6), self.mini_seek, spacing=2)
+        self.mini.add_css_class("mini-player")
+        self.mini.set_visible(False)
+
+    def set_two(self, two):
+        if two == self.two:
+            return
+        self.two = two
+        if two:
+            if self.current_tab() == "now":
+                self.show_tab("start")
+            self.stack.remove(self.now_sw)
+            self.side.append(self.now_sw)
+        else:
+            self.side.remove(self.now_sw)
+            self.stack.add_named(self.now_sw, "now")
+        for tid, b in self.tab_btns:
+            if tid == "now":
+                b.set_visible(not two)
+        self.nav_back = [x for x in self.nav_back if x != ("tab", "now")] if two else self.nav_back
+        self.sync_side()
+        self.update_pos()
+
+    def side_w(self):
+        return int(max(340, min(440, self.get_width() * 0.3)))
+
+    def page_w(self):
+        """Breite, die eine Seite links hat (ganzes Fenster oder ohne die „jetzt“-Spalte)."""
+        return self.get_width() - (self.side_w() + 14 if self.two else 0)
+
+    def home_tab(self):
+        return "start" if self.two else "now"
+
+    def now_visible(self):
+        return not self.focus_mode and (self.two or self.current_tab() == "now")
+
+    def sync_side(self):
+        """Spalte und Mini-Player ein-/ausblenden (Reiter, Breite, Vollbild, Titel)."""
+        full = self.focus_mode or getattr(self, "tv_on", False)
+        self.side.set_visible(self.two and not full)
+        self.side.set_size_request(self.side_w(), -1)
+        self.mini.set_visible(not self.two and not full and self.current_tab() != "now" and self.p.current is not None
+                              and self.get_height() >= 360)
+
+    def update_jam(self):
+        r = QueueMixin.update_jam(self)
+        self.sync_jam()
+        return r
+
+    def sync_jam(self):
+        """Marmelade: Kasten nur, wenn eine läuft/angeboten wird oder man ihn oben (󰀂) aufklappt."""
+        if getattr(self, "jam_panel", None) is None:        # noch im Aufbau
+            return
+        j = getattr(self.p, "jam", None)
+        live = j is not None and (j.hosting or j.joined is not None)
+        self.jam_panel.set_visible(self.jam_open or live or bool(j is not None and j.offers))
+        (self.jam_btn.add_css_class if live or self.jam_open else self.jam_btn.remove_css_class)("on")
+        self.schedule_relayout()
+
+    def toggle_jam(self):
+        self.jam_open = not self.jam_open
+        if self.jam_open and not self.now_visible():
+            self.show_tab("now")
+        self.sync_jam()
 
     def update_track_labels(self):
         t = self.p.current
-        narrow = self.tier >= 2
         liked = bool(t and t.get("liked"))
         self.like_btn.set_label("󰋑" if liked else "󰋕")
         dis = bool(t and engine.is_disliked(t.get("videoId")))
         self.dislike_btn.set_label("󰔑" if dis else "󰔒")
         (self.dislike_btn.add_css_class if dis else self.dislike_btn.remove_css_class)("on")
-        self.radio_btn.set_label("󰐹" if narrow else "󰐹 radio")
-        self.web_btn.set_label("↗" if narrow else "↗ browser")
-        self.lyr_btn.set_label("󰍰" if narrow else "󰍰 lyrics")
-        self.vis_btn.set_label("󱑽" if narrow else "󱑽 visuals")
-        self.shuffle_btn.set_label("󰒝" if narrow else "󰒝 mischen")
         if t is not None:
-            self.np_chip_lbl.set_label(f"{t['title']} · {t['artist']}")
+            self.mini_title.set_label(t["title"])
+            self.mini_artist.set_label(t["artist"])
+        self.sync_side()
 
     def on_seek(self, v):
         if self.p.dur:
@@ -1299,8 +1396,7 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         self.update_track_labels()
         if hasattr(self, "visuals"):
             self.visuals.update_track()
-        if hasattr(self, "np_chip"):
-            self.update_tab_labels()
+        self.update_tab_labels()
         (self.like_btn.add_css_class if t and t.get("liked") else self.like_btn.remove_css_class)("on")
         for b in (self.like_btn, self.dislike_btn, self.radio_btn, self.web_btn, self.pl_btn):
             b.set_sensitive(t is not None and not (self.p._mirror is not None))
@@ -1314,7 +1410,10 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
     def update_state(self):
         p = self.p
         self.play_btn.set_label("󰏤" if not p.paused and p.started else "󰐊")
-        self.repeat_btn.set_label({"aus": "󰑗 aus", "alle": "󰑖 alle", "eins": "󰑘 eins"}[p.repeat])
+        self.mini_btns[1].set_label("󰏤" if not p.paused and p.started else "󰐊")
+        self.repeat_btn.set_label({"aus": "󰑗", "alle": "󰑖", "eins": "󰑘"}[p.repeat])
+        (self.repeat_btn.remove_css_class if p.repeat == "aus" else self.repeat_btn.add_css_class)("on")
+        self.repeat_btn.set_tooltip_text(f"Wiederholen: {p.repeat}")
         self.vol.set_value(p.volume)
         self.vol_lbl.set_label(f"{p.volume}%")
         s = p.stream_info
@@ -1329,11 +1428,12 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         can = not guest or (p.jam is not None and p.jam.am_admin(p.jam.remote))
         if guest:       # Marmelade als Gast: hier steht, was beim Gastgeber läuft
             bits = ["󰀂 läuft beim gastgeber" + (" · du darfst steuern" if can else " · steuern nur mit rechten")]
-        for w in (self.prev_btn, self.play_btn, self.next_btn, self.seek):
+        for w in (self.prev_btn, self.play_btn, self.next_btn, self.seek, self.mini_seek, *self.mini_btns):
             w.set_sensitive(can)
         for w in (self.shuffle_btn, self.repeat_btn, self.radio_btn):
             w.set_sensitive(not guest)
         self.info.set_label("  ·  ".join(bits))
+        self.info.set_visible(bool(bits) and self.short == 0)
         if self.tv_on:
             self.tv.refresh_state()
 
@@ -1342,7 +1442,7 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         dur = p.dur or (p.current or {}).get("duration") or 0
         self.pos_lbl.set_label(fmt(p.pos))
         self.dur_lbl.set_label(fmt(dur))
-        self.seek.set_value(int(p.pos / dur * 1000) if dur else 0)
+        (self.seek if self.now_visible() else self.mini_seek).set_value(int(p.pos / dur * 1000) if dur else 0)
         tab = self.current_tab()
         if self.tv_on:
             self.tv.refresh_pos()
@@ -1392,83 +1492,44 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         return w.measure(Gtk.Orientation.VERTICAL, width)[1] if w.get_visible() else 0
 
     def set_short(self, level):
-        """0: alles · 1: ohne Album/Leerzeile/Format · 2: Titel einzeilig, Panel-Titel kompakt"""
+        """0: alles · 1: ohne Format-Zeile · 2: Titel einzeilig, ohne Album"""
         self.short = level
-        for w in (self.album, self.np_gap, self.info):
-            w.set_visible(level == 0 and (w is not self.album or bool(self.album.get_label())))
+        self.info.set_visible(level == 0 and bool(self.info.get_label()))
+        self.album.set_visible(level < 2 and bool(self.album.get_label()))
         self.title.set_lines(1 if level >= 2 else 2)
-
-    @staticmethod
-    def _fit_flow(flow, fallback):
-        """Knopfreihen (FlowBox) nebeneinander halten, solange sie passen. GTK 4.14 (Ubuntu 24.04) stapelt sie
-        sonst untereinander, und sie ragen aus dem Kasten heraus."""
-        if Gtk.get_minor_version() >= 16:           # ab GTK 4.16 bricht die FlowBox von selbst richtig um
-            if flow.get_min_children_per_line() != 1:
-                flow.set_min_children_per_line(1)
-            return
-        width = fallback
-        spacing = flow.get_column_spacing()
-        n = used = 0
-        c = flow.get_first_child()
-        while c is not None:
-            if c.get_visible():
-                need = c.measure(Gtk.Orientation.HORIZONTAL, -1)[1] + (spacing if n else 0)
-                if used + need > width:
-                    break
-                used += need
-                n += 1
-            c = c.get_next_sibling()
-        n = max(1, n)
-        if flow.get_min_children_per_line() != n:
-            flow.set_min_children_per_line(n)
 
     def relayout(self):
         self._relayout_id = None
         W, H = self.get_width(), self.get_height()
         if W <= 0 or H <= 0 or getattr(self, "tv_on", False):      # Fernseher-Modus hat sein eigenes Spektrum (tv.py)
             return False
-        # Cover: breit groß links, schmal kleiner rechts im "läuft"-Kasten
-        wide = W >= 760
-        first = self.np_box.get_first_child()
-        if wide and first is not self.cover:
-            self.np_box.reorder_child_after(self.cover, None)
-        elif not wide and first is self.cover:
-            self.np_box.reorder_child_after(self.cover, self.np_side)
-        self.cover.set_halign(Gtk.Align.START if wide else Gtk.Align.END)
-        self.cover.set_valign(Gtk.Align.CENTER)
-
-        inner = W - 28                                   # Inhalt ohne Fensterränder
-        # Breite je Knopfreihe aus dem FENSTER (nicht aus dem Elternteil – der war selbst von der Reihe aufgebläht)
-        cw = self.cover.measure(Gtk.Orientation.HORIZONTAL, -1)[1] + 18
-        self._fit_flow(self.np_acts, inner - 26 - cw)
-        self._fit_flow(self.ctl_opts, inner - 26 - 56)
+        inner = (self.side_w() if self.two else W - 28)
         avail = H - self.topbar.get_height() - self.statusbar.get_height() - 6 - 8 - 4   # Spektrum-Abstand, Seitenrand, Luft
-        now = self.current_tab() == "now"
+        now = self.now_visible()
+        self.sync_side()
         if now:
-            # Erst so viel weglassen wie nötig, damit "läuft" + "steuerung" + kleinstes Spektrum passen
-            for level in (0, 1, 2):
-                self.set_short(level)
-                side_w = inner - 26 - (0 if not self.cover.get_visible() else 0)
-                cols = 36 if wide else max(12, min(30, int(W * 0.32 / 5.5)))
-                # Cover nicht höher als der Text daneben (sonst bläht es den Kasten auf)
-                text_h = self._h(self.np_side, side_w - cols * 5.5)
-                if level == 0:          # genug Platz: Cover in voller Größe
-                    rows = cols // 2
-                else:                   # eng: nicht höher als der Text daneben
-                    rows = max(6, min(cols // 2, int(text_h / 9.5)))
-                self.cover.set_size(rows * 2, rows)
-                core = self._h(self.np_panel, inner) + self._h(self.ctl_panel, inner) + 10 + 8
-                if self.src_panel.get_visible():
-                    core += self._h(self.src_panel, inner) + 10
-                core += self._h(self.jam_panel, inner) + 10
-                if core + self.SPEC_MIN <= avail:
-                    break
-            left = max(0, avail - core - self.SPEC_MIN)
-            # Rest: Spektrum wächst etwas (max. SPEC_MAX), alles andere bekommt "als nächstes"
             upcoming = max(0, len(self.p.queue) - self.p.index - 1) if self.p.index >= 0 else 0
             first = self.upnext.get_first_child()
             row_h = max(20, self._h(first, inner - 40)) if first else 28   # echte Zeilenhöhe messen
             chrome = 22 + 12 + 10 + 4 + 36                        # Kasten-Kopf/-Boden/Abstand
+            # Titelbild bekommt, was neben Text, Steuerung und drei Zeilen „als nächstes“ übrig ist
+            for level in (0, 1, 2):
+                self.set_short(level)
+                self.cover.set_visible(False)
+                core = self._h(self.np_panel, inner) + self._h(self.ctl_panel, inner) + 10 + 8
+                for extra in (self.src_panel, self.jam_panel):
+                    if extra.get_visible():
+                        core += self._h(extra, inner) + 10
+                side = min(inner - 28, 420, avail - core - self.SPEC_MIN - 8 - (chrome + row_h * min(3, upcoming) if upcoming else 0))
+                if side >= 150:
+                    break
+            rows = int(side / 5.4) // 2
+            self.cover.set_visible(rows >= 8)
+            if rows >= 8:
+                self.cover.set_size(rows * 2, rows)
+                core += int(rows * 2 * 5.4) + 8
+            left = max(0, avail - core - self.SPEC_MIN)
+            # Rest: Spektrum wächst etwas (max. SPEC_MAX), alles andere bekommt "als nächstes"
             spec_extra = min(self.SPEC_MAX - self.SPEC_MIN, int(left * 0.15))
             fit = max(0, int((left - spec_extra - chrome) // row_h)) if left - spec_extra >= chrome + row_h else 0
             fit = min(fit, 40)
@@ -1490,7 +1551,7 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
 
     def fix_overflow(self, row_h, upcoming):
         """Schätzung exakt machen: steht Tab 1 über (Scrollbalken) → Zeilen weg; ist unten Platz → dazu."""
-        if self.current_tab() != "now" or not self.upnext_panel.get_visible() and self.upnext_n == 0:
+        if not self.now_visible() or not self.upnext_panel.get_visible() and self.upnext_n == 0:
             return False
         adj = self.now_page.get_parent().get_vadjustment() if isinstance(self.now_page.get_parent(), Gtk.Viewport) \
             else self.now_page.get_ancestor(Gtk.ScrolledWindow).get_vadjustment()
@@ -1513,7 +1574,9 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         # Stufen: so passt musicalist auch in eine Achtel-Kachel (360 px) – vorher war das Fenster
         # mindestens ~530 px breit, Hyprland und GTK stritten dann um die Größe (ruckeln).
         self.set_tier(0 if width >= 820 else 1 if width >= 600 else 2 if width >= 440 else 3)
-        self.st_fit(width)
+        self.set_two(width >= self.TWO_W and not self.tv_on)
+        self.sync_side()
+        self.st_fit(self.page_w())
         self.schedule_relayout()
         if self.tv_on:
             self.tv.resize(width, height)
@@ -1522,6 +1585,8 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
 
     def tab_changed(self, tab):
         self.sync_cava()
+        self.sync_side()
+        self.update_pos()
         self.schedule_relayout()
         self.nav_note()
         self.update_tab_labels()
@@ -1597,7 +1662,7 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
                 self.say("hörverlauf ist aus – einschalten unter einstellungen (,)")
         elif kv == Gdk.KEY_a:
             if self.p.current:
-                anchor = self.pl_btn if self.current_tab() == "now" and self.pl_btn.get_mapped() else self.statusbar
+                anchor = self.pl_btn if self.pl_btn.get_mapped() else self.statusbar
                 pop = self.songs.picker(anchor, [self.p.current])
                 if pop is not None and anchor is self.statusbar:
                     pop.set_position(Gtk.PositionType.TOP)

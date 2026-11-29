@@ -2,7 +2,10 @@
 # Farbe, Kontrast, Rasterung. Reine Rechnung + Zeichnen, ohne eigene Fenster; die Einstellung liegt in settings.json
 # ("pixel_cfg"). Fehlt sie, bleibt der bisherige Look (runde Punkte, schwach angedeutete Aus-Punkte).
 import math
+import sys
+from functools import lru_cache
 
+import cairo
 from gi.repository import GdkPixbuf
 
 import engine
@@ -63,16 +66,13 @@ def grid(pb, res, c):
     """Foto → (Helligkeit res×res 0–1 nach Ausgleich/Kontrast, Farben je Zelle (r,g,b) 0–1)."""
     small = _square(pb).scale_simple(res, res, GdkPixbuf.InterpType.BILINEAR)
     px, stride, n = small.get_pixels(), small.get_rowstride(), small.get_n_channels()
-    lum, rgb = [], []
+    lum, rgb = [], [] if c["color"] == "cover" else None
     for y in range(res):
-        lr, cr_ = [], []
-        for x in range(res):
-            i = y * stride + x * n
-            r, g, b = px[i] / 255, px[i + 1] / 255, px[i + 2] / 255
-            lr.append(0.299 * r + 0.587 * g + 0.114 * b)
-            cr_.append((r, g, b))
-        lum.append(lr)
-        rgb.append(cr_)
+        row = px[y * stride:y * stride + res * n]
+        r, g, b = row[0::n], row[1::n], row[2::n]
+        lum.append([(0.299 * r[x] + 0.587 * g[x] + 0.114 * b[x]) / 255 for x in range(res)])
+        if rgb is not None:
+            rgb.append([(r[x] / 255, g[x] / 255, b[x] / 255) for x in range(res)])
     if c["eq"]:       # Histogramm-Ausgleich mit mittlerem Rang (große einfarbige Flächen = Halbton)
         flat = sorted(v for row in lum for v in row)
         tot, rank, first = len(flat), {}, {}
@@ -121,6 +121,31 @@ def _mix(a, b, t):
     return tuple(a[i] + (b[i] - a[i]) * t for i in range(3))
 
 
+def _argb(col, a):
+    """Farbe als ARGB32-Zelle (vorher mit der Deckkraft multipliziert, Byte-Reihenfolge der Maschine)."""
+    v = [int(round(x * 255)) for x in (a, col[0] * a, col[1] * a, col[2] * a)]
+    return (v[0] << 24 | v[1] << 16 | v[2] << 8 | v[3]).to_bytes(4, sys.byteorder)
+
+
+@lru_cache(maxsize=12)
+def _stencil(side, res, shape, size, sx):
+    """Schablone mit allen Punkten/Quadraten (einmal je Größe gerechnet, für alle Titelbilder)."""
+    surf = cairo.ImageSurface(cairo.FORMAT_A8, int(math.ceil(side * sx)), int(math.ceil(side * sx)))
+    surf.set_device_scale(sx, sx)
+    cr = cairo.Context(surf)
+    cell = side / res
+    for y in range(res):
+        for x in range(res):
+            cx, cy = (x + 0.5) * cell, (y + 0.5) * cell
+            if shape == "punkt":
+                cr.new_sub_path()
+                cr.arc(cx, cy, cell * size / 2, 0, 6.2832)
+            else:
+                cr.rectangle(cx - cell * size / 2, cy - cell * size / 2, cell * size, cell * size)
+        cr.fill()             # zeilenweise: jedes fill() gibt den GIL ab – je Punkt wartete der Hauptthread auf die Bilder-Threads
+    return surf
+
+
 def draw(cr, data, side, c, flip=False, x0=0.0, y0=0.0):
     """Raster in ein side×side-Feld zeichnen. data = grid()-Ergebnis."""
     lum, rgb = data
@@ -132,23 +157,28 @@ def draw(cr, data, side, c, flip=False, x0=0.0, y0=0.0):
     cell = side / res
     shape, size = c["shape"], c["size"]
     if shape in ("quadrat", "punkt"):
+        # Farben je Zelle als res×res-Bildchen durch eine Schablone aus Punkten malen: zwei Zeichenbefehle statt einer je Punkt
+        # (112×112 Punkte kosteten so ~100 ms je Titelbild und hielten die Oberfläche an)
         bits = _bits(lum, res, c, flip)
-        for y in range(res):
-            for x in range(res):
-                cx, cy = x0 + (x + 0.5) * cell, y0 + (y + 0.5) * cell
-                if bits[y][x]:
-                    col = rgb[y][x] if c["color"] == "cover" else GAMEBOY[3] if c["color"] == "gameboy" else base
-                    cr.set_source_rgba(col[0], col[1], col[2], 1.0)
-                elif c["off"]:
-                    cr.set_source_rgba(fg.red, fg.green, fg.blue, 0.10)
-                else:
-                    continue
-                if shape == "punkt":
-                    cr.arc(cx, cy, cell * size / 2, 0, 6.2832)
-                else:
-                    s = cell * size
-                    cr.rectangle(cx - s / 2, cy - s / 2, s, s)
-                cr.fill()
+        on = _argb(GAMEBOY[3] if c["color"] == "gameboy" else base, 1.0)
+        off = _argb((fg.red, fg.green, fg.blue), 0.10) if c["off"] else bytes(4)
+        surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, res, res)
+        if c["color"] == "cover":
+            data = b"".join(_argb(rgb[y][x], 1.0) if bits[y][x] else off for y in range(res) for x in range(res))
+        else:
+            data = b"".join([on if v else off for row in bits for v in row])
+        surf.get_data()[:] = data                 # ARGB32: 4 Byte je Zelle, Zeilen ohne Füllbytes
+        surf.mark_dirty()
+        pat = cairo.SurfacePattern(surf)
+        pat.set_filter(cairo.FILTER_NEAREST)
+        sx = max(2, cr.get_target().get_device_scale()[0])      # GTK zeichnet in eine Aufnahme ohne Maßstab → nie gröber als 2×
+        cr.save()
+        cr.translate(x0, y0)
+        cr.scale(cell, cell)
+        cr.set_source(pat)
+        cr.scale(1 / cell, 1 / cell)
+        cr.mask_surface(_stencil(side, res, shape, size, sx), 0, 0)
+        cr.restore()
         return
     for y in range(res):
         for x in range(res):

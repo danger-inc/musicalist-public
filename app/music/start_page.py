@@ -1,19 +1,18 @@
 """Reiter „start“: Startseite im Stil von YT Music.
-Oben Stimmungs-Chips (filtern die ganze Seite), darunter die Schnellauswahl als 3×3-Raster zum Durchblättern
-(‹ › oder seitlich wischen/scrollen), dann eigene Regale aus dem Hörprotokoll (zuletzt gehört, Freund·innen hören,
-wiederentdecken) und danach die Regale von YT Music."""
+Oben Stimmungs-Chips (filtern die ganze Seite), darunter die Schnellauswahl als Raster zum Durchblättern (‹ › oder seitlich
+wischen/scrollen), dann Regale zum seitlichen Blättern wie in der Handy-App: eigene (zuletzt gehört, entdecken, Freund·innen,
+Neuerscheinungen, ähnliche Künstler·innen) und danach die von YT Music."""
 import json, os, time
 from concurrent.futures import ThreadPoolExecutor
 
-from gi.repository import Gtk
+from gi.repository import GLib, Gtk
 
 import tui
 import engine
 from tui import label, hbox, vbox
 from widgets import big_thumb, fetch_pixbuf, DotThumb
-from rows import track_row, coll_row
 
-PAGE = 9            # 3×3
+GRID = 27           # Titel in der Schnellauswahl
 # ytmusicapi bleibt auf Englisch (sonst findet die Suche nichts) → Chip-Namen nur für die Anzeige übersetzen
 CHIP_DE = {"relax": "entspannen", "workout": "workout", "energize": "power", "feel good": "gute laune", "party": "party",
            "romance": "romantik", "commute": "unterwegs", "sad": "traurig", "focus": "konzentration", "sleep": "einschlafen"}
@@ -23,7 +22,7 @@ def chip_name(name):
     return CHIP_DE.get(name.lower(), name.lower())
 
 
-def own_home(rec, disc, again, mix):
+def own_home(rec, disc, again, mix, live=(), releases=(), artists=()):
     """Eigene Regale der Startseite: entdecken weit oben (nach „zuletzt gehört“), aber nicht ganz oben."""
     own = []
     if rec:
@@ -31,11 +30,19 @@ def own_home(rec, disc, again, mix):
     pick = list({t["videoId"]: t for t in disc + again}.values())[:15]
     if pick:
         own.append((DISC[0], [("song", t) for t in pick]))
+    if live:
+        own.append(("󰀄 freund·innen hören", [("song", t) for t in live]))
     if len(mix) >= 5:
         own.append(("󰡉 freund·innen-mix der woche", [("song", t) for t in mix]))
+    if releases:
+        own.append(("󰎈 neu von deinen künstler·innen", list(releases)))
+    if artists:
+        own.append(("󰠃 künstler·innen, die zu dir passen", list(artists)))
     return own
-TILE = 92           # px je Kästchen (Raster bleibt links und klein, rechts daneben „freund·innen hören“)
-SCROLL_SHELVES = 2  # nur so viele Regale zum seitlichen Wischen, der Rest als kurze Listen (2 Spalten)
+TILE = 92           # kleinstes Kästchen im Raster (px)
+PICS = ThreadPoolExecutor(4)     # lädt die Titelbilder der Kacheln
+SHELF = 12          # Kacheln je Regal
+SHELVES_YT = 6      # so viele Regale von YT Music nach den eigenen (wie am Handy)
 DISC = ("󰒊 entdecken", "__disc__")   # eigener Chip: „entdecken“ im Stil der Startseite (Raster + Regale)
 CACHE = os.path.join(engine.DATA, "start-cache.json")      # letzte Startseite: erscheint sofort, statt ~15 s leer
 
@@ -112,12 +119,13 @@ class StartMixin:
         self.st_info = label("lädt …", "dim", hexpand=True, ellipsize=True)
         self.st_info.set_max_width_chars(16)          # Breite gibt das Raster vor, nicht der Hinweistext
         self.st_dots = label("", "accent")
-        self.st_new = tui.Button("󰑐 neu", lambda: self.st_load(force=True), tooltip="Neu laden lassen")
+        self.st_new = tui.Button("󰑐 neu", self.st_renew, tooltip="Neue Auswahl")
         self.st_quick.body.append(hbox(self.st_info, tui.Button("‹", lambda: self.st_page(-1), tooltip="vorige Seite"), self.st_dots,
                                        tui.Button("›", lambda: self.st_page(1), tooltip="nächste Seite"), self.st_new, spacing=6))
         self.st_stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT, transition_duration=180, hhomogeneous=True,
                                   vhomogeneous=True, halign=Gtk.Align.START)
-        self.st_side, self.st_cells = TILE, []
+        self.st_side, self.st_cells, self.st_cols = TILE, [], 3
+        self.st_pool = {}                  # Topf der Schnellauswahl (discover.quick_pool)
         # Touchpad/Maus: seitlich scrollen = blättern; senkrecht geht an die Seite weiter (Raster blockiert das Scrollen nicht)
         self._st_dx = 0.0
         scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
@@ -128,16 +136,7 @@ class StartMixin:
         swipe.connect("swipe", lambda _g, vx, vy: self.st_page(1 if vx < 0 else -1) if abs(vx) > abs(vy) and abs(vx) > 300 else None)
         self.st_stack.add_controller(swipe)
         self.st_quick.body.append(self.st_stack)
-        self.st_quick.set_hexpand(False)
-        self.st_live = tui.Panel("󰀄 freund·innen hören")
-        self._st_link(self.st_live, "󰀄 freund·innen hören", lambda: self.show_tab("friends"))
-        self.st_live.set_hexpand(True)
-        self.st_live_box = vbox(spacing=2)
-        self.st_live.body.append(self.st_live_box)
-        top = hbox(self.st_quick, self.st_live, spacing=10)
-        top.set_valign(Gtk.Align.START)
-        self.st_live.set_valign(Gtk.Align.FILL)
-        page.append(top)
+        page.append(self.st_quick)
         self.st_shelves = vbox(spacing=10)
         page.append(self.st_shelves)
         self.st_grid_tracks, self.st_pages = [], 0
@@ -163,48 +162,70 @@ class StartMixin:
         gen, sel = self.st_gen, self.st_sel
         self.st_info.set_label("lädt …")
         music, journal, fr = self.p.music, self.p.journal, getattr(self, "fr", None)
+        shown = list(engine.setting("quick_shown") or [])
         cache = self.st_moods.get(sel[0]) if sel else self.st_home
 
         def work():
             import discover
+            rows = list(journal.load())
             if sel == DISC:                    # entdecken: Raster aus „neu für dich“, darunter mehr + wiederentdecken
-                rows = list(journal.load())
-                fresh = discover.fresh(music, rows, force=force)
-                own = [s for s in (("󰒊 mehr für dich", [("song", t) for t in fresh[27:]]),
-                                   ("󰑖 wiederentdecken", [("song", t) for t in again_tracks(rows)])) if s[1]]
-                return [], None, fresh[:27], own, [], self._st_fetch(fresh[:27], own)
-            if cache is not None and not force and time.time() - cache[0] < 30 * 60:
-                shelves, chips = cache[1], None
-            else:
-                shelves, chips = music.home_full(params=sel[1] if sel else None, limit=8 if sel is None else 6)
-            own = []
-            if sel is None:
-                rows = list(journal.load())
-                try:
-                    disc = discover.fresh(music, rows)
-                except Exception:  # noqa: BLE001 – Startseite kommt trotzdem
-                    disc = []
-                own = own_home(recent_tracks(rows), disc, again_tracks(rows), fr.weekly_mix() if fr is not None else [])
-            yt = []
-            for sh in shelves:
-                items = [x for x in map(item_of, sh.get("contents") or []) if x]
-                if items:
-                    yt.append((sh.get("title") or "", items))
-            quick = next((s for s in yt if any(w in s[0].lower() for w in ("schnell", "quick"))), None)
-            grid = [x[1] for s in ([quick] if quick else yt) for x in s[1] if x[0] == "song"]
-            if len(grid) < PAGE:
+                with ThreadPoolExecutor(2) as ex:
+                    f_more = ex.submit(discover.more, music, rows, force)
+                    fresh = discover.fresh(music, rows, force=force)
+                    releases, artists = f_more.result()
+                again = again_tracks(rows)
+                engine.fix_covers(music, again[:SHELF])
+                own = [s for s in (("󰒊 mehr für dich", [("song", t) for t in fresh[27:]]), ("󰑖 wiederentdecken", [("song", t) for t in again]),
+                                   ("󰎈 neu von deinen künstler·innen", releases), ("󰠃 künstler·innen, die zu dir passen", artists)) if s[1]]
+                return [], None, fresh[:GRID], own, [], {}
+            with ThreadPoolExecutor(5) as ex:            # alles gleichzeitig holen
+                f_home = None
+                if cache is None or force or time.time() - cache[0] >= 30 * 60:
+                    f_home = ex.submit(music.home_full, sel[1] if sel else None, 8 if sel is None else 6)
+                f_own = ex.submit(own_work, rows, ex) if sel is None else None
+                shelves, chips = f_home.result() if f_home else (cache[1], None)
+                yt = []
+                for sh in shelves:
+                    items = [x for x in map(item_of, sh.get("contents") or []) if x]
+                    if items:
+                        yt.append((sh.get("title") or "", items))
+                quick = next((s for s in yt if any(w in s[0].lower() for w in ("schnell", "quick"))), None)
+                grid = [x[1] for s in ([quick] if quick else yt) for x in s[1] if x[0] == "song"]
+                own, disc, again, radios = f_own.result() if f_own else ([], [], [], [])
+            pool = {}
+            if sel is None and grid:             # wie am Handy: YT-Schnellauswahl mit eigenem Radio/Entdecken gemischt, jedes Mal anders
+                others = [x[1] for s in yt if s is not quick for x in s[1] if x[0] == "song"]
+                pool = discover.quick_pool([x[1] for x in quick[1] if x[0] == "song"] if quick else [], radios, disc, others, again)
+                grid = discover.quick_pick(pool, shown, GRID)
+            if len(grid) < 9:
                 # Stimmungsseiten (und YT ohne Anmeldung) liefern oft nur Playlists → Raster aus der ersten Playlist füllen
                 pl = next((x[1] for s in yt for x in s[1] if x[0] == "playlist"), None)
                 if pl:
                     try:
-                        grid += music.playlist(pl)[1][:27]
+                        grid += music.playlist(pl)[1][:GRID]
                     except Exception:  # noqa: BLE001
                         pass
             seen = set()
-            grid = [t for t in grid if not (t["videoId"] in seen or seen.add(t["videoId"]))][:27]
+            grid = [t for t in grid if not (t["videoId"] in seen or seen.add(t["videoId"]))][:GRID]
             rest = [s for s in yt if s is not quick]
-            pics = self._st_fetch(grid, own + rest[:8])
-            return shelves, chips, grid, own, rest, pics
+            return shelves, chips, grid, own, rest, pool
+
+        def own_work(rows, ex):
+            """Eigene Regale + Zutaten der Schnellauswahl → (regale, entdecken, wiederentdecken, radios)."""
+            import discover
+
+            def safe(f, dflt):
+                try:
+                    return f.result()
+                except Exception:  # noqa: BLE001 – Startseite kommt trotzdem
+                    return dflt
+            rec, again = recent_tracks(rows), again_tracks(rows)
+            live, mix = self._st_live(fr), (fr.weekly_mix() if fr is not None else [])
+            f_disc, f_more = ex.submit(discover.fresh, music, rows), ex.submit(discover.more, music, rows)
+            f_rad = ex.submit(discover.quick_radios, music, rows)
+            engine.fix_covers(music, rec + again[:15] + live + mix[:SHELF])
+            disc, (releases, artists) = safe(f_disc, []), safe(f_more, ([], []))
+            return own_home(rec, disc, again, mix, live, releases, artists), disc, again, safe(f_rad, [])
 
         def done(res):
             if gen != self.st_gen:
@@ -212,8 +233,7 @@ class StartMixin:
             if isinstance(res, Exception):
                 self.st_info.set_label(f"startseite: {engine.explain(res)}")
                 return
-            shelves, chips, grid, own, rest, pics = res
-            self.st_pics.update(pics)
+            shelves, chips, grid, own, rest, pool = res
             if sel is None:
                 self.st_home = (time.time() if chips is not None or self.st_home is None else self.st_home[0], shelves)
             else:
@@ -224,36 +244,58 @@ class StartMixin:
             self.st_quick.set_title("󰒊 neu für dich" if sel == DISC else f"󰝚 {chip_name(sel[0])}" if sel else "󰝚 schnellauswahl")
             self.st_info.set_label("antippen = radio · rechtsklick = menü" if grid else "nichts da")
             self.st_fill_grid(grid)
-            self.st_fill_shelves(own + rest[:8] if sel is None else rest)
+            self.st_fill_shelves(own + rest[:SHELVES_YT] if sel is None else own + rest)
             if sel is None:
+                self.st_pool = pool
+                self._st_shown(grid)
                 try:
                     with open(CACHE + ".tmp", "w") as f:
-                        json.dump({"chips": self.st_chips, "grid": grid, "shelves": own + rest[:8]}, f)
+                        json.dump({"chips": self.st_chips, "grid": grid, "shelves": own + rest[:SHELVES_YT]}, f)
                     os.replace(CACHE + ".tmp", CACHE)
                 except (OSError, TypeError, ValueError):
                     pass
         tui.background(work, done=done)
 
-    def _st_fetch(self, grid, shelves):
-        """Bilder vorab (parallel), damit die Seite in einem Rutsch erscheint."""
-        urls = {t["videoId"]: t.get("thumb") for t in grid}
-        for _n, items in shelves:
-            for x in items[:14]:
-                k = x[1]["videoId"] if x[0] == "song" else x[1]
-                urls[k] = x[1].get("thumb") if x[0] == "song" else x[4]
-        pics = {}
+    def st_renew(self):
+        """„neu“: sofort eine frische Auswahl aus dem Topf; nur wenn der zu klein ist (oder eine Stimmung gewählt ist), neu laden."""
+        shown = list(engine.setting("quick_shown") or [])
+        if self.st_sel is not None or len(set(self.st_pool) - set(shown)) < GRID:
+            self.st_load(force=True)
+            return
+        import discover
+        grid = discover.quick_pick(self.st_pool, shown, GRID)
+        self._st_shown(grid)
+        self.st_gen += 1
+        self.st_info.set_label("antippen = radio · rechtsklick = menü")
+        self.st_fill_grid(grid)
 
-        def one(kv):
-            k, u = kv
-            url = big_thumb(u, 226) if u else None
+    @staticmethod
+    def _st_shown(grid):
+        engine.set_setting("quick_shown", ((engine.setting("quick_shown") or []) + [t["videoId"] for t in grid])[-90:])
+
+    def _st_pic(self, pic, key, url):
+        """Titelbild einer Kachel: aus dem Speicher, sonst im Hintergrund, sobald die Kachel zum ersten Mal zu sehen ist."""
+        pic.set_data(self.st_pics.get(key))
+        if key in self.st_pics or not url:
+            return
+
+        def work():
             try:
-                return k, fetch_pixbuf(url) if url else None
-            except Exception:  # noqa: BLE001
-                return k, None
-        with ThreadPoolExecutor(8) as ex:
-            for k, pb in ex.map(one, [kv for kv in urls.items() if kv[0] not in self.st_pics]):
-                pics[k] = pb
-        return pics
+                pb = fetch_pixbuf(big_thumb(url, 226))
+                grid = pic.prepare(pb)
+            except Exception:  # noqa: BLE001 – kein Bild: Platzhalter bleibt
+                return
+            GLib.idle_add(lambda: (self._st_keep(key, pb), pic.set_data(pb, grid)) and False)
+
+        def shown(*_):
+            pic.disconnect(hid)
+            PICS.submit(work)
+        hid = pic.connect("map", shown)
+
+    def _st_keep(self, key, pb):
+        if len(self.st_pics) > 300:              # älteste vergessen – „neu“ soll den Speicher nicht immer weiter füllen
+            self.st_pics.pop(next(iter(self.st_pics)))
+        self.st_pics[key] = pb
 
     def _st_link(self, panel, title, fn):
         """Überschrift antippen → passende Seite („›“ als Hinweis)."""
@@ -293,9 +335,15 @@ class StartMixin:
 
     # ----- 3×3-Raster -----
     def st_fit(self, width):
-        """Raster füllt seinen Kasten: Kästchengröße folgt der Fensterbreite (Raster ≈ 60 %, daneben „freund·innen hören“)."""
-        side = max(TILE, min(200, int((width * 0.6 - 56) / 3 - 8)))
-        if side == getattr(self, "st_side", side):        # noch nicht gebaut oder unverändert
+        """Raster füllt seinen Kasten: schmal 3×3 wie am Handy, breiter mehr Spalten in zwei Reihen."""
+        cols = max(3, min(8, int(width) // 150))
+        side = max(TILE, int((width - 60 - 8 * (cols - 1)) / cols - 8))
+        if cols != self.st_cols and self.st_grid_tracks:
+            self.st_cols, self.st_side = cols, side
+            self.st_fill_grid(self.st_grid_tracks)
+            return
+        self.st_cols = cols
+        if side == self.st_side:
             return
         self.st_side = side
         for cell in self.st_cells:
@@ -307,19 +355,22 @@ class StartMixin:
                 lb.set_max_width_chars(max(6, side // 8))
 
     def st_fill_grid(self, tracks):
+        self.st_grid_tracks = []
         if self.get_width() > 0:
-            self.st_fit(self.get_width())
+            self.st_fit(self.page_w())
         for c in list(self._children_of(self.st_stack)):
             self.st_stack.remove(c)
+        cols = self.st_cols
+        page = cols * (3 if cols == 3 else 2)
         self.st_grid_tracks = tracks
-        self.st_pages = (len(tracks) + PAGE - 1) // PAGE
+        self.st_pages = (len(tracks) + page - 1) // page
         self.st_cells = []
         for p in range(self.st_pages):
             grid = Gtk.Grid(column_spacing=8, row_spacing=6)
-            for i, t in enumerate(tracks[p * PAGE:(p + 1) * PAGE]):
+            for i, t in enumerate(tracks[p * page:(p + 1) * page]):
                 cell = self._st_tile(t, lambda t=t: self._st_radio(t), self.st_side)
                 self.st_cells.append(cell)
-                grid.attach(cell, i % 3, i // 3, 1, 1)
+                grid.attach(cell, i % cols, i // cols, 1, 1)
             self.st_stack.add_named(grid, f"p{p}")
         self.st_page(0, absolute=True)
 
@@ -332,37 +383,36 @@ class StartMixin:
             self._st_dx = 0.0
         return True
 
-    def st_fill_live(self):
-        """Rechts neben dem Raster: was Freund·innen gerade hören (bzw. zuletzt), anklicken = mithören."""
-        box = self.st_live_box
-        tui.clear(box)
-        fr = getattr(self, "fr", None)
+    @staticmethod
+    def _st_live(fr):
+        """Was Freund·innen gerade hören (bzw. zuletzt) als Titel; _who = Unterzeile."""
         rows = []
         for f in list(getattr(fr, "friends", None) or []):
-            pr = f.get("prof") or {}
-            now = pr.get("now") or {}
-            if not now.get("id") or len(now.get("id")) != 11:
-                continue
-            live = bool(fr.live(f)) if hasattr(fr, "live") else False
-            rows.append((not live, -(f.get("at") or 0), f, now, live))
-        rows.sort(key=lambda r: (r[0], r[1]))
-        for _a, _b, f, now, live in rows[:10]:
-            t = {"videoId": now["id"], "title": now.get("t") or "?", "artist": now.get("a") or "",
-                 "thumb": f"https://i.ytimg.com/vi/{now['id']}/hqdefault.jpg"}
-            b = Gtk.Button(hexpand=True)
-            b.add_css_class("rowhead")
-            if live:
-                b.add_css_class("on")
-            b.set_child(vbox(label(("● " if live else "") + (f.get("name") or "?"), "accent", ellipsize=True, xalign=0),
-                             label(f"{t['title']} – {t['artist']}", "dim", ellipsize=True, xalign=0), spacing=1))
-            b.set_tooltip_text("anklicken = mithören")
-            b.connect("clicked", lambda *_, t=t, n=f.get("name") or "": self.p.play_tracks([t], src=("freunde", n)))
-            rc = Gtk.GestureClick(button=3)
-            rc.connect("pressed", lambda g, n, x, y, b=b, t=t: self.songs.menu(b, x, y, t))
-            b.add_controller(rc)
-            box.append(b)
-        if not rows:
-            box.append(label("gerade hört niemand etwas" if fr is not None and fr.friends else "noch keine freund·innen – oben 󰡉", "dim", wrap=True, xalign=0))
+            now = (f.get("prof") or {}).get("now") or {}
+            if len(now.get("id") or "") == 11:
+                rows.append((not fr.live(f), -(f.get("at") or 0), f.get("name") or "?", now))
+        return [{"videoId": n["id"], "title": n.get("t") or "?", "artist": n.get("a") or "", "duration": 0, "album": "",
+                 "thumb": f"https://i.ytimg.com/vi/{n['id']}/hqdefault.jpg", "_who": ("● " if not off else "") + name}
+                for off, _at, name, n in sorted(rows, key=lambda r: r[:2])][:SHELF]
+
+    def st_fill_live(self):
+        """Regal „freund·innen hören“ aktuell halten (friends_page ruft bei jeder Änderung)."""
+        old = getattr(self, "_st_live_panel", None)
+        if old is None or old.get_parent() is None:
+            return                              # kein Regal da → kommt beim nächsten Laden
+        live = self._st_live(getattr(self, "fr", None))
+        sig = [(t["videoId"], t["_who"]) for t in live]
+        if not live or sig == self._st_live_sig:
+            return
+        self._st_live_sig = sig
+        items = [("song", t) for t in live]
+
+        def done(res):
+            if isinstance(res, Exception) or old.get_parent() is None:
+                return
+            self.st_shelves.insert_child_after(self._st_shelf("󰀄 freund·innen hören", items), old)
+            self.st_shelves.remove(old)
+        tui.background(engine.fix_covers, self.p.music, live, done=done)
 
     def st_page(self, d, absolute=False):
         if not self.st_pages:
@@ -379,54 +429,65 @@ class StartMixin:
 
     # ----- Regale -----
     def st_fill_shelves(self, shelves):
-        self.st_fill_live()
         tui.clear(self.st_shelves)
-        flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, max_children_per_line=2, min_children_per_line=1,
-                           column_spacing=10, row_spacing=10)
-        for n, (title, items) in enumerate(shelves):
-            panel = tui.Panel(title.lower())
-            fn = self._st_target(title)
-            if fn is not None:
-                self._st_link(panel, title.lower(), fn)
-            songs = [x[1] for x in items if x[0] == "song"]
-            src = ("entdecken" if title[:1] in "󰒊󰑖" and self.st_sel == DISC or title == DISC[0] else "start",
-                   title.split(" ", 1)[-1] if title[:1] in "󰋚󰀄󰑖󰒊" else title)
-            if n < SCROLL_SHELVES:
-                row = hbox(spacing=10)
-                row.set_halign(Gtk.Align.START)
-                for x in items[:14]:
-                    if x[0] == "song":
-                        t = x[1]
-                        i = songs.index(t)
-                        row.append(self._st_tile(t, lambda i=i: self.p.play_tracks(songs, start=i, src=src), 110, sub=t.get("_who")))
-                    else:
-                        kind, ident, name, sub, _th = x
-                        row.append(self._st_tile({"videoId": ident, "title": name, "artist": sub}, lambda k=kind, i=ident: self.open_detail(k, i),
-                                                 110, menu=False))
-                sw = Gtk.ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.NEVER, hscrollbar_policy=Gtk.PolicyType.AUTOMATIC, child=row)
-                self._pass_vertical(sw)
-                panel.body.append(sw)
-            else:                            # kurze Liste statt Wisch-Regal
-                for x in items[:5]:
-                    if x[0] == "song":
-                        t = x[1]
-                        i = songs.index(t)
-                        panel.body.append(track_row(t, lambda i=i: self.p.play_tracks(songs, start=i, src=src), [], menus=self.songs))
-                    else:
-                        kind, ident, name, sub, _th = x
-                        panel.body.append(coll_row({"album": "󰀥", "playlist": "󰲸", "artist": "󰠃"}.get(kind, "󰲸"), name, sub,
-                                                   lambda k=kind, i=ident: self.open_detail(k, i)))
-            if songs:
-                panel.body.append(hbox(tui.Button("󰐊 alle", lambda s=songs: self.p.play_tracks(s, src=src)),
-                                       tui.Button("󰒝 mischen", lambda s=songs: self.p.play_tracks(s, shuffle=True, src=src)), spacing=8))
-            if n < SCROLL_SHELVES:
-                self.st_shelves.append(panel)
-            else:
-                flow.append(panel)
-        if len(shelves) > SCROLL_SHELVES:
-            self.st_shelves.append(flow)
         if not shelves:
             self.st_shelves.append(label("keine regale", "empty"))
+            return
+        self._st_sgen = gen = getattr(self, "_st_sgen", 0) + 1
+        todo = list(shelves)
+
+        def step():                          # Regal für Regal – alle auf einmal hielten die Oberfläche spürbar an
+            if gen != self._st_sgen or not todo:
+                return False
+            self.st_shelves.append(self._st_shelf(*todo.pop(0)))
+            return bool(todo)
+        step()
+        GLib.timeout_add(30, step)
+
+    def _st_shelf(self, title, items):
+        panel = tui.Panel(title.lower())
+        if title[:1] == "󰀄":
+            self._st_live_panel, self._st_live_sig = panel, [(x[1]["videoId"], x[1].get("_who")) for x in items]
+        fn = self._st_target(title)
+        if fn is not None:
+            self._st_link(panel, title.lower(), fn)
+        songs = [x[1] for x in items if x[0] == "song"]
+        src = ("entdecken" if title[:1] in "󰒊󰑖" and self.st_sel == DISC or title == DISC[0] else "start",
+               title.split(" ", 1)[-1] if title[:1] in "󰋚󰀄󰑖󰒊󰡉" else title)
+        row = hbox(spacing=10)
+        row.set_halign(Gtk.Align.START)
+        for x in items[:SHELF]:
+            if x[0] == "song":
+                t = x[1]
+                i = songs.index(t)
+                row.append(self._st_tile(t, lambda i=i: self.p.play_tracks(songs, start=i, src=src), 110, sub=t.get("_who")))
+            else:
+                kind, ident, name, sub, th = x
+                row.append(self._st_tile({"videoId": ident, "title": name, "artist": sub, "thumb": th}, lambda k=kind, i=ident: self.open_detail(k, i),
+                                         110, menu=False))
+        sw = Gtk.ScrolledWindow(vscrollbar_policy=Gtk.PolicyType.NEVER, hscrollbar_policy=Gtk.PolicyType.EXTERNAL, child=row)
+        self._pass_vertical(sw)
+        panel.body.append(sw)
+        adj = sw.get_hadjustment()
+
+        def turn(d):                         # eine Breite weiterblättern
+            adj.set_value(adj.get_value() + d * max(120, adj.get_page_size() - 120))
+        prev, nxt = (tui.Button(g, lambda d=d: turn(d), tooltip=tip) for g, d, tip in (("‹", -1, "zurückblättern"), ("›", 1, "weiterblättern")))
+
+        def ends(*_):
+            prev.set_sensitive(adj.get_value() > 1)
+            nxt.set_sensitive(adj.get_value() < adj.get_upper() - adj.get_page_size() - 1)
+        adj.connect("value-changed", ends)
+        adj.connect("changed", ends)
+        bar = hbox(spacing=8)
+        if songs:
+            bar.append(tui.Button("󰐊 alle", lambda: self.p.play_tracks(songs, src=src)))
+            bar.append(tui.Button("󰒝 mischen", lambda: self.p.play_tracks(songs, shuffle=True, src=src)))
+        bar.append(label("", hexpand=True))
+        bar.append(prev)
+        bar.append(nxt)
+        panel.body.append(bar)
+        return panel
 
     @staticmethod
     def _pass_vertical(sw):
@@ -448,7 +509,7 @@ class StartMixin:
 
     def _st_tile(self, t, on_click, side, sub=None, menu=True):
         pic = DotThumb(side)
-        pic.set_data(self.st_pics.get(t["videoId"]))
+        self._st_pic(pic, t["videoId"], t.get("thumb"))
         b = Gtk.Button(child=pic, focus_on_click=False, halign=Gtk.Align.START, hexpand=False)
         b.add_css_class("qtile")
         b.set_tooltip_text(f"{t['title']} · {t.get('artist', '')}")

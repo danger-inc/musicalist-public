@@ -1,8 +1,8 @@
 """„entdecken“ am PC (schlanke Fassung von Discover.kt am Handy): Radios deiner meistgehörten Titel der letzten Wochen
 zusammengeworfen – was in mehreren vorkommt, passt am besten. Nur Titel, die du noch nie richtig gehört hast; früh
-weggeskippte fliegen raus. Ergebnis bleibt 6 h (Datei), „neu“ rechnet neu.
-shortcut: ohne ähnliche Künstler·innen/Neuerscheinungen wie am Handy – nachziehen, wenn der PC sie zeigen soll."""
-import json, os, time
+weggeskippte fliegen raus. Dazu Neuerscheinungen deiner Künstler·innen und ähnliche Künstler·innen (more) und die gemischte
+Schnellauswahl (quick_pool/quick_pick, wie QuickMix.kt). Ergebnisse bleiben 6 h (Datei), „neu“ rechnet neu."""
+import json, os, random, time
 from concurrent.futures import ThreadPoolExecutor
 
 import engine
@@ -16,6 +16,10 @@ def _norm(t):
     for cut in (" (", " [", " - "):
         title = title.split(cut)[0]
     return title.strip() + "|" + (t.get("artist") or t.get("a") or "").lower().split(",")[0].strip()
+
+
+def _artist(t):
+    return (t.get("artist") or t.get("a") or "").lower().split(",")[0].strip()
 
 
 def seeds_of(rows, now=None, n=6):
@@ -43,12 +47,13 @@ def seeds_of(rows, now=None, n=6):
 
 def rank(radios, rows, n=40):
     """Stimmen aus mehreren Radios zusammenzählen; Bekanntes und Weggeskipptes raus."""
-    heard, skips, known = set(), {}, set()
+    heard, skips, known, artists = set(), {}, set(), set()
     for e in rows:
         vid, p, d = e.get("id") or "", e.get("p") or 0, e.get("d") or 0
         if e.get("alt") == 1 or p >= 30 or (d and p >= d / 2):
             heard.add(vid)
             known.add(_norm(e))
+            artists.add(_artist(e))
         elif e.get("why") == "skip" and p < 20:
             skips[vid] = skips.get(vid, 0) + 1
             known.add(_norm(e))
@@ -59,6 +64,8 @@ def rank(radios, rows, n=40):
             if not vid or vid in heard or skips.get(vid, 0) >= 2 or _norm(t) in known:
                 continue
             w = (1 - pos / 60) * (1 - k * 0.08)          # vorn im Radio + wichtiger Startpunkt = passender
+            if _artist(t) in artists:
+                w *= 0.85                                # neue Künstler·innen etwas nach vorn
             old = votes.get(vid)
             votes[vid] = (t, (old[1] + w + 0.6) if old else w)
     seen, out = set(), []
@@ -95,6 +102,92 @@ def fresh(music, rows, force=False):
     return out
 
 
+MORE_FILE = os.path.join(engine.DATA, "entdecken-mehr.json")
+
+
+def more(music, rows, force=False, now=None):
+    """(neuerscheinungen, ähnliche künstler·innen) deiner vier meistgehörten Künstler·innen – Kacheln wie start_page.item_of;
+    blockierend (Netz), 6 h aus der Datei."""
+    now = now or time.time()
+    try:
+        c = json.load(open(MORE_FILE))
+        if not force and now - c["at"] < TTL:
+            return [tuple(x) for x in c["releases"]], [tuple(x) for x in c["artists"]]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    score, ids, names = {}, {}, {}
+    for e in rows:
+        a, p, d = _artist(e), e.get("p") or 0, e.get("d") or 0
+        if not a or not (e.get("alt") == 1 or p >= 30 or (d and p >= d / 2)):
+            continue
+        score[a] = score.get(a, 0) + 0.5 ** ((now - (e.get("at") or now)) / 86400 / 14)
+        names[a] = (e.get("a") or "").split(",")[0].strip()
+        if e.get("aid"):
+            ids[a] = e["aid"]
+
+    def page(a):
+        try:
+            aid = ids.get(a) or music.artist_id(names[a])
+            return names[a], (music.yt.get_artist(aid) if aid else {})
+        except Exception:  # noqa: BLE001
+            return names[a], {}
+    with ThreadPoolExecutor(4) as ex:
+        pages = list(ex.map(page, sorted(score, key=score.get, reverse=True)[:4]))
+    year = time.localtime(now).tm_year
+    th = lambda r: (r.get("thumbnails") or [{}])[-1].get("url", "")
+    rel, sim = {}, {}
+    for name, d in pages:
+        for key in ("albums", "singles"):
+            for r in (d.get(key) or {}).get("results") or []:
+                if r.get("browseId") and str(r.get("year")) in (str(year), str(year - 1)):
+                    rel[r["browseId"]] = ("album", r["browseId"], r.get("title") or "", f"{name} · {r['year']}", th(r))
+        for r in (d.get("related") or {}).get("results") or []:
+            if r.get("browseId") and (r.get("title") or "").lower() not in score:
+                old = sim.get(r["browseId"])
+                sim[r["browseId"]] = (("artist", r["browseId"], r.get("title") or "", "", th(r)), (old[1] if old else 0) + 1)
+    releases = sorted(rel.values(), key=lambda x: x[3][-4:], reverse=True)[:15]
+    artists = [x for x, _n in sorted(sim.values(), key=lambda v: -v[1])][:15]
+    if releases or artists:                  # nichts bekommen (Netz) → nicht 6 h lang merken
+        try:
+            with open(MORE_FILE + ".tmp", "w") as f:
+                json.dump({"at": now, "releases": releases, "artists": artists}, f)
+            os.replace(MORE_FILE + ".tmp", MORE_FILE)
+        except OSError:
+            pass
+    return releases, artists
+
+
+def quick_radios(music, rows):
+    """Radios zweier viel gehörter Titel (blockierend, Netz)."""
+    seeds = seeds_of(rows, n=12)
+
+    def radio(sd):
+        try:
+            return music.radio(sd[0])[:20]
+        except Exception:  # noqa: BLE001
+            return []
+    with ThreadPoolExecutor(2) as ex:
+        return [t for lst in ex.map(radio, random.sample(seeds, min(2, len(seeds)))) for t in lst]
+
+
+def quick_pool(quick, radios, disc, others, again):
+    """Topf für die Schnellauswahl: {id: (titel, gewicht)} – die Schnellauswahl von YT zählt am meisten."""
+    pool = {}
+    for lst, w in ((quick, 1.0), (radios, 0.8), (disc, 0.7), (others, 0.6), (again, 0.5)):
+        for t in lst:
+            if t.get("videoId") and not engine.is_disliked(t["videoId"]):
+                pool.setdefault(t["videoId"], (t, w))
+    return pool
+
+
+def quick_pick(pool, shown, n=27, rnd=random.random):
+    """n Titel ziehen: gewichteter Zufall, zuletzt gezeigte erst, wenn sonst nicht genug da sind."""
+    order = sorted(pool.values(), key=lambda tw: rnd() ** (1 / tw[1]), reverse=True)
+    avoid = set(shown)
+    out = [t for t, _w in order if t["videoId"] not in avoid] + [t for t, _w in order if t["videoId"] in avoid]
+    return out[:n]
+
+
 if __name__ == "__main__":      # Selbsttest: python3 discover.py
     now = 1_800_000_000
     rows = [{"id": "aaaaaaaaaaa", "t": "Eins", "a": "X", "p": 200, "d": 200, "at": now}] * 3 + \
@@ -104,4 +197,6 @@ if __name__ == "__main__":      # Selbsttest: python3 discover.py
                {"videoId": "bbbbbbbbbbb", "title": "Zwei", "artist": "Y"}],
               [{"videoId": "ccccccccccc", "title": "Drei", "artist": "Z"}, {"videoId": "ddddddddddd", "title": "Vier", "artist": "Z"}]], rows)
     assert [t["videoId"] for t in r] == ["ccccccccccc", "ddddddddddd"], r
+    pool = {k: ({"videoId": k}, w) for k, w in (("a", 1.0), ("b", 0.5), ("c", 1.0))}
+    assert [t["videoId"] for t in quick_pick(pool, ["a"], 3, lambda: 0.5)] == ["c", "b", "a"]
     print("ok")

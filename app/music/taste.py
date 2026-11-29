@@ -2,6 +2,7 @@
 dieser Künstler·in oder diesem Titel zuletzt oft übersprungen hast, und bevorzugen, was du oft zu Ende hörst. Reine Rechnung.
 Kein einzelnes Überspringen zählt (man ist manchmal nur nicht in Stimmung): erst ab 2 Skips mit hoher Quote wird abgewertet,
 ab 3 ausgelassen. Mit „genre“ hat das nichts zu tun – die Ähnlichkeit kommt vom Radio, das Hörverhalten sortiert nur aus."""
+import re
 import time
 
 WINDOW = 30 * 86400          # so weit zurück zählt das Hörprotokoll
@@ -77,3 +78,58 @@ class Taste:
         scored = [x for x in scored if x[0] is not None]
         scored.sort(key=lambda x: (-x[0], x[1]))
         return [t for _s, _i, t in scored]
+
+
+JUNK = re.compile(r"slowed|sped up|speed up|nightcore|8d audio|reverb|karaoke|tiktok|bass boosted|lofi remix|1 hour|1 stunde|compilation|full album|"
+                  r"mashup|playlist|\bmix\b", re.I)
+
+
+def refine(seed, lst, tt):
+    """Radio-Liste nachschärfen (wie RadioFilter.kt): Mixe/Bearbeitungen/Langversionen und Weggeskipptes raus, gern Gehörtes höchstens
+    zwei Plätze vor, nie mehr als zwei Titel derselben Person in Folge. Die Reihenfolge von YouTube bleibt die Grundlage."""
+    if len(lst) < 4:
+        return lst
+    junk, long = bool(JUNK.search(seed.get("title") or "")), (seed.get("duration") or 0) > 600
+    kept = [t for t in lst if (long or (t.get("duration") or 0) <= 600) and (junk or not JUNK.search(t.get("title") or ""))
+            and tt.score(t) is not None] or lst
+    rest = [t for _k, t in sorted(((i - 2 * (tt.score(t) or 0), t) for i, t in enumerate(kept)), key=lambda x: x[0])]
+    out = []
+    while rest:
+        last = [akey(x) for x in out[-2:]]
+        i = next((i for i, t in enumerate(rest) if not (len(last) == 2 and last[0] == last[1] == akey(t))), 0)
+        out.append(rest.pop(i))
+    return out
+
+
+class RadioPool:
+    """Radio wie in YT Music: die Liste wird der Reihe nach abgearbeitet; was schon einmal angeboten wurde, kommt in dieser Sitzung
+    nicht wieder (auch nicht, wenn man es aus der Warteschlange nimmt)."""
+
+    def __init__(self):
+        self.pool, self.offered = [], []
+
+    def start(self, lst):
+        self.pool = list(lst)
+
+    def take(self, n, have, ok, drop_dupes):
+        out = []
+        while len(out) < n and self.pool:
+            t = self.pool.pop(0)
+            if ok(t) and drop_dupes([t], have + self.offered + out):
+                out.append(t)
+        self.offered = (self.offered + out)[-500:]
+        return out
+
+
+if __name__ == "__main__":      # Selbsttest: python3 taste.py
+    T = lambda i, a, t="x", d=200: {"videoId": i, "artist": a, "title": t + i, "duration": d}
+    tt = Taste(())
+    r = refine(T("s", "S"), [T("1", "A"), T("2", "A"), T("3", "A"), T("4", "B"), T("5", "C", "nightcore "), T("6", "C", d=4000)], tt)
+    assert [t["videoId"] for t in r] == ["1", "2", "4", "3"], r
+    p = RadioPool()
+    p.start(r)
+    dd = lambda more, have: [m for m in more if m["videoId"] not in {h["videoId"] for h in have}]
+    assert [t["videoId"] for t in p.take(2, [T("1", "A")], lambda t: True, dd)] == ["2", "4"]
+    p.start(r)
+    assert [t["videoId"] for t in p.take(9, [], lambda t: True, dd)] == ["1", "3"]
+    print("ok")

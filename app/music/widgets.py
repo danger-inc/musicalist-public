@@ -156,7 +156,7 @@ class DotThumb(Gtk.DrawingArea):
 
     def __init__(self, side=86):
         super().__init__(halign=Gtk.Align.CENTER, valign=Gtk.Align.CENTER)
-        self.side, self.pb, self._g, self.res = side, None, None, None
+        self.side, self.pb, self._g, self.res = side, None, None, None     # _g: im Hintergrund vorgerechnetes Raster
         self._surf = self._surf_key = None
         self.set_content_width(side)
         self.set_content_height(side)
@@ -164,8 +164,16 @@ class DotThumb(Gtk.DrawingArea):
         PIXEL_LISTENERS.append(self.queue_draw)
         self.connect("destroy", lambda *_: PIXEL_LISTENERS.remove(self.queue_draw) if self.queue_draw in PIXEL_LISTENERS else None)
 
-    def set_data(self, pb, _unused=None):
-        self.pb, self._g, self._surf = pb, None, None
+    def prepare(self, pb):
+        """Raster vorrechnen (darf im Hintergrund laufen) → zweiter Wert für set_data."""
+        if not pixel_on():
+            return None
+        c = pixelart.cfg()
+        res = self.res or c["res"]
+        return (pixelart.key(c), res), pixelart.grid(pb, res, c)
+
+    def set_data(self, pb, grid=None):
+        self.pb, self._g, self._surf = pb, grid, None
         self.queue_draw()
 
     def _paint_cached(self, cr, side, key, render):
@@ -197,11 +205,8 @@ class DotThumb(Gtk.DrawingArea):
                 c = tui.colors()
                 fg = c.get("foreground")
                 n = self.N
-                for y in range(n):
-                    for x in range(n):
-                        c2.set_source_rgba(fg.red, fg.green, fg.blue, 0.10)
-                        c2.arc((x + 0.5) * side / n, (y + 0.5) * side / n, side / n * 0.36, 0, 6.2832)
-                        c2.fill()
+                c2.set_source_rgba(fg.red, fg.green, fg.blue, 0.10)
+                c2.mask_surface(pixelart._stencil(side, n, "punkt", 0.72, c2.get_target().get_device_scale()[0]), 0, 0)
             self._paint_cached(cr, side, ("ph", ck), ph)
             return
         if not pixel_on():
@@ -210,11 +215,11 @@ class DotThumb(Gtk.DrawingArea):
         c = pixelart.cfg()
         res = self.res or c["res"]          # überall dieselbe Einstellung wie im großen Titelbild
         k = (pixelart.key(c), res)
-        if self._g is None or self._g[0] != k:
-            self._g = (k, pixelart.grid(self.pb, res, c))
         flip = ink_darker()
-        g = self._g[1]
-        self._paint_cached(cr, side, (k, flip, self._colkey(), id(self.pb)), lambda c2: pixelart.draw(c2, g, side, c, flip=flip))
+        self._paint_cached(cr, side, (k, flip, self._colkey(), id(self.pb)),
+                           lambda c2: pixelart.draw(c2, self._g[1] if self._g and self._g[0] == k else pixelart.grid(self.pb, res, c),
+                                                    side, c, flip=flip))
+        self._g = None                      # nur das fertige Bild behalten (das Raster ist je Kachel mehrere MB groß)
 
 
 class Cover(Gtk.Box):
@@ -230,6 +235,7 @@ class Cover(Gtk.Box):
         self.append(self.lbl)
         self.append(self.pic)
         self.cols, self.rows, self.url, self.pb = cols, rows, None, None
+        self.on_pb = lambda pb: None               # Bild da (Mini-Player zeigt dasselbe)
         self.lbl.set_label(placeholder(cols, rows))
         self._size_pic()
         PIXEL_LISTENERS.append(self.apply)
@@ -242,7 +248,8 @@ class Cover(Gtk.Box):
     def set_label(self, text):                 # alter Name (Label) – Aufrufer setzen nur Text
         self.lbl.set_label(text)
 
-    def apply(self):
+    def apply(self, grid=None):
+        """grid = im Hintergrund vorgerechnetes Raster (Einstellungen, Werte)."""
         photo = self.pb is not None and not pixel_on()
         drawn = self.pb is not None and pixel_on()      # immer das eingestellte Raster (vorher nur bei eigener Einstellung, sonst Braille)
         if drawn:
@@ -250,7 +257,8 @@ class Cover(Gtk.Box):
             c = pixelart.cfg()
             surf = cairo.ImageSurface(cairo.FORMAT_ARGB32, side, side)
             cr = cairo.Context(surf)
-            pixelart.draw(cr, pixelart.grid(self.pb, c["res"], c), side, c, flip=ink_darker())
+            pixelart.draw(cr, grid[1] if grid and grid[0] == pixelart.key(c) else pixelart.grid(self.pb, c["res"], c), side, c,
+                          flip=ink_darker())
             self.pic.set_paintable(Gdk.Texture.new_for_pixbuf(Gdk.pixbuf_get_from_surface(surf, 0, 0, side, side)))
         elif photo:
             self.pic.set_paintable(Gdk.Texture.new_for_pixbuf(self.pb))
@@ -274,18 +282,16 @@ class Cover(Gtk.Box):
             self.lbl.set_label(placeholder(self.cols, self.rows))
             self.apply()
             return
-        flip = ink_darker()
-        cols, rows = self.cols, self.rows
-
         def work():
-            pb = fetch_pixbuf(big_thumb(url))
-            return braille(pb, cols, rows, flip), pb
+            pb = fetch_pixbuf(big_thumb(url, 544))
+            c = pixelart.cfg()
+            return pb, (pixelart.key(c), pixelart.grid(pb, c["res"], c)) if pixel_on() else None
 
         def done(res):
             if self.url == url and isinstance(res, tuple):
-                self.lbl.set_label(res[0])
-                self.pb = res[1]
-                self.apply()
+                self.pb = res[0]
+                self.on_pb(self.pb)
+                self.apply(res[1])
         tui.background(work, done=done)
 
 class DotCover(Gtk.DrawingArea):

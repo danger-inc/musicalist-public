@@ -3,7 +3,7 @@
 #
 # Stream-Adressen löst yt-dlp im Prozess auf (≈1,5 s); der nächste Titel wird schon während des laufenden
 # vorgeladen, damit der Wechsel sofort geht. Zustand (Warteschlange, Lautstärke …) liegt in state.json.
-import queue, glob, importlib, importlib.util, math, re, zlib, sys, json, os, random, shutil, socket, sqlite3, subprocess, tempfile, threading, time
+import copy, queue, glob, importlib, importlib.util, math, re, zlib, sys, json, os, random, shutil, socket, sqlite3, subprocess, tempfile, threading, time
 
 from gi.repository import Gio, GLib
 
@@ -63,12 +63,23 @@ DEFAULT_SETTINGS = {"last_playlist": None,   # [id, titel] der zuletzt benutzten
                     "local_dir": ""}          # leer = ~/Music          # wie viele     # wo: bottom / bottom-left / bottom-right / top-right / top-left
 
 
+_settings = (None, {})          # (Dateistand, Inhalt) – setting() läuft bei jedem Spektrum-Bild und jeder Positionsmeldung
+
+
 def setting(key):
+    global _settings
     try:
-        with open(SETTINGS) as f:
-            return json.load(f).get(key, DEFAULT_SETTINGS.get(key))
+        st = os.stat(SETTINGS)
+        sig = (st.st_ino, st.st_mtime_ns, st.st_size)
+        have, data = _settings
+        if have != sig:
+            with open(SETTINGS) as f:
+                data = json.load(f)
+            _settings = (sig, data)
+        val = data.get(key, DEFAULT_SETTINGS.get(key))
     except (OSError, ValueError, AttributeError):
         return DEFAULT_SETTINGS.get(key)
+    return copy.deepcopy(val) if isinstance(val, (dict, list)) else val      # Aufrufer ändern Listen teils direkt
 
 
 # ----- Sammlung: Alben, Playlists und Künstler „liken“ – erscheinen in der eigenen Bibliothek (auch ohne Anmeldung) -----
@@ -105,6 +116,63 @@ IS_WIN = os.name == "nt"
 RUNTIME = tempfile.gettempdir() if IS_WIN else GLib.get_user_runtime_dir()
 MPV_SOCK = r"\\.\pipe\rice-music-mpv" if IS_WIN else RUNTIME + "/rice-music-mpv.sock"
 MPV_SOCK2 = r"\\.\pipe\rice-music-mpv2" if IS_WIN else RUNTIME + "/rice-music-mpv2.sock"    # Standby für Überblendung
+
+
+COVERS_FILE = os.path.join(DATA, "covers.json")
+_covers = None
+_covers_lock = threading.Lock()
+
+
+def covers():
+    """videoId → richtiges Titelbild ("" = keins gefunden); Grundstock aus dem Hörverlauf."""
+    global _covers
+    with _covers_lock:
+        if _covers is None:
+            _covers = {}
+            for name in ("history.json", "covers.json"):
+                try:
+                    d = json.load(open(os.path.join(DATA, name)))
+                except (OSError, ValueError):
+                    continue
+                _covers.update(d if isinstance(d, dict) else {t["videoId"]: t.get("thumb") for t in d if real_cover(t.get("thumb"))})
+        return _covers
+
+
+def real_cover(url):
+    return bool(url) and "i.ytimg.com/vi/" not in url
+
+
+def fix_covers(music, tracks, lookups=20):
+    """Listen aus dem Hörprotokoll kennen nur die ID → Videostandbild. Hier das Album-Cover einsetzen; Unbekanntes wird bei
+    YT Music nachgeschlagen (blockierend, höchstens `lookups`) und gemerkt."""
+    from concurrent.futures import ThreadPoolExecutor
+    cv = covers()
+    todo = list({t["videoId"]: t for t in tracks if not real_cover(t.get("thumb")) and t["videoId"] not in cv}.values())[:lookups]
+
+    def look(t):
+        try:
+            hits = [track(r) for r in music.yt.search(f"{t['title']} {t.get('artist') or ''}", filter="songs", limit=5)[:5]]
+        except Exception:  # noqa: BLE001 – Netz: beim nächsten Mal wieder
+            return
+        a = (t.get("artist") or "").split(",")[0].strip().lower()
+        hit = next((h for h in hits if h and dup_keys(h) & dup_keys(t) and (not a or a in h["artist"].lower())), None)
+        with _covers_lock:
+            cv[t["videoId"]] = hit["thumb"] if hit and real_cover(hit["thumb"]) else ""
+    if todo:
+        with ThreadPoolExecutor(4) as ex:
+            list(ex.map(look, todo))
+        with _covers_lock:
+            data = json.dumps(cv)
+        try:
+            with open(COVERS_FILE + ".tmp", "w") as f:
+                f.write(data)
+            os.replace(COVERS_FILE + ".tmp", COVERS_FILE)
+        except OSError:
+            pass
+    for t in tracks:
+        if not real_cover(t.get("thumb")) and cv.get(t["videoId"]):
+            t["thumb"] = cv[t["videoId"]]
+    return tracks
 
 
 def open_url(url):
@@ -1208,9 +1276,10 @@ def js_runtimes():
 
 
 class Resolver:
-    """Stream-Adressen über yt-dlp. Zwei getrennte Wege, damit sich nichts gegenseitig blockiert:
-    - fast: ohne Anmeldung (~1,5 s, Opus ~130 kbps) – für den Titel, den man gerade anklickt
-    - hq:   mit Anmeldung (~4–6 s, Premium-Opus 256 kbps) – nur im Hintergrund zum Vorladen
+    """Stream-Adressen. Drei Wege, damit sich nichts gegenseitig blockiert:
+    - direkt: eine Anfrage an YouTubes Player-Schnittstelle (~0,1–0,2 s, Opus ~130 kbps) – für Klick, Weiter, Überfahren
+    - fast: yt-dlp ohne Anmeldung (~3–6 s) – wenn „direkt“ für den Titel nicht geht
+    - hq:   yt-dlp mit Anmeldung (~4–6 s, Premium-Opus 256 kbps) – nur im Hintergrund zum Vorladen
     Vorgeladene hq-Adressen ersetzen fast-Einträge im Zwischenspeicher (4 h gültig)."""
 
     def __init__(self):
@@ -1225,6 +1294,39 @@ class Resolver:
         self.warm_next = None       # Hover: zuletzt gewünschter Titel (neuester gewinnt)
         self.warm_busy = False
         self.local = None           # vid → Pfad einer gespeicherten Datei (Offline), sonst None
+        self.on_prefetched = None
+        self._visitor = ""
+        self._direct_off = 0        # bis dahin „direkt“ auslassen (Adresse ließ sich nicht abspielen)
+
+    def _direct(self, vid):
+        """Adresse mit einer einzigen Anfrage holen (Client ohne JavaScript-Signaturen, Angaben aus yt-dlp).
+        Ausnahme, wenn YouTube den Titel so nicht herausgibt – dann übernimmt yt-dlp."""
+        import urllib.request
+        from urllib.parse import unquote
+        from yt_dlp.extractor.youtube._base import INNERTUBE_CLIENTS
+        conf = INNERTUBE_CLIENTS["visionos"]
+        client = dict(conf["INNERTUBE_CONTEXT"]["client"])
+        if not self._visitor:
+            req = urllib.request.Request("https://www.youtube.com/embed/", headers={"User-Agent": UA, "Cookie": "SOCS=CAI"})
+            with urllib.request.urlopen(req, timeout=5) as r:
+                self._visitor = unquote(re.search(r'"visitorData":"([^"]+)"', r.read().decode("utf-8", "replace")).group(1))
+        visitor = self._visitor
+        client["visitorData"] = visitor
+        body = json.dumps({"context": {"client": client}, "videoId": vid, "contentCheckOk": True, "racyCheckOk": True}).encode()
+        req = urllib.request.Request("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", body, {
+            "Content-Type": "application/json", "User-Agent": client["userAgent"], "X-Goog-Visitor-Id": visitor,
+            "X-YouTube-Client-Name": str(conf["INNERTUBE_CONTEXT_CLIENT_NAME"]),
+            "X-YouTube-Client-Version": client["clientVersion"], "Origin": "https://www.youtube.com"})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            res = json.load(r)
+        fmts = {f["itag"]: f for f in (res.get("streamingData") or {}).get("adaptiveFormats") or [] if f.get("url")}
+        f = fmts.get(251) or fmts.get(140)
+        if not f:
+            self._visitor = ""           # beim nächsten Mal mit frischer Kennung („kein Bot“-Sperre hängt daran)
+            raise RuntimeError((res.get("playabilityStatus") or {}).get("reason") or "keine direkte adresse")
+        return {"url": f["url"], "ua": client["userAgent"], "abr": (f.get("averageBitrate") or f.get("bitrate") or 0) / 1000,
+                "codec": "opus" if f["itag"] == 251 else "mp4a", "duration": int(res["videoDetails"].get("lengthSeconds") or 0) or None,
+                "proto": "https", "kind": "fast"}
 
     def reset(self):
         self.ydls = {}
@@ -1262,6 +1364,30 @@ class Resolver:
         except Exception:  # noqa: BLE001 – Netzfehler: nicht umleiten, mpv meldet es selbst
             return True
 
+    CHILD = """import json, os, sys, yt_dlp
+vid, opts = json.loads(sys.stdin.read())
+try:
+    i = yt_dlp.YoutubeDL(opts).extract_info("https://music.youtube.com/watch?v=" + vid, download=False)
+    out = {k: i.get(k) for k in ("url", "http_headers", "abr", "acodec", "duration", "protocol")}
+except Exception as e:
+    out = {"error": str(e)}
+print(json.dumps(out), flush=True)
+os._exit(0)"""
+
+    def _child(self, vid):
+        """yt-dlp im eigenen Prozess mit niedriger Priorität: mehrere Sekunden Python-Rechnen im selben Prozess ließen die
+        Oberfläche (Spektrum) bei jedem Titelwechsel ruckeln."""
+        opts = {"quiet": True, "no_warnings": True, "noplaylist": True, "format": "bestaudio/best", "js_runtimes": js_runtimes(),
+                "skip_download": True}
+        if os.path.exists(COOKIES_TXT):
+            opts["cookiefile"] = COOKIES_TXT
+        r = subprocess.run(["nice", "-n", "10", sys.executable, "-c", self.CHILD], input=json.dumps([vid, opts]), capture_output=True,
+                           text=True, timeout=60, env={**os.environ, "PYTHONPATH": os.pathsep.join(p for p in sys.path if p)})
+        info = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {"error": r.stderr[-200:] or "yt-dlp ohne ausgabe"}
+        if info.get("error"):
+            raise RuntimeError(info["error"])
+        return info
+
     def _extract(self, vid, kind):
         # Lehnt YouTube die https-Adressen gerade ohnehin ab (PO-Token), gleich HLS holen: spart den
         # zweiten Durchlauf (~6,5 s → ~3 s). Alle 10 min wird https wieder probiert.
@@ -1271,7 +1397,8 @@ class Resolver:
                 info = self.ydl("hls").extract_info(f"https://music.youtube.com/watch?v={vid}", download=False)
         else:
             with self.locks[kind]:  # ein yt-dlp-Objekt ist nicht threadsicher
-                info = self.ydl(kind).extract_info(f"https://music.youtube.com/watch?v={vid}", download=False)
+                info = self._child(vid) if kind == "hq" and not IS_WIN else \
+                    self.ydl(kind).extract_info(f"https://music.youtube.com/watch?v={vid}", download=False)
         if kind != "hls" and not direct_hls and info.get("protocol", "").startswith("http") and not self._reachable(info):
             log(f"{vid}: https-Adresse abgelehnt (403, PO-Token) → HLS")
             if kind in ("fast", "warm"):
@@ -1282,6 +1409,10 @@ class Resolver:
                "abr": info.get("abr"), "codec": info.get("acodec", ""), "duration": info.get("duration"),
                "proto": info.get("protocol", ""),
                "kind": kind if kind in ("hq", "m4a") else "fast"}
+        return self._store(vid, res)
+
+    def _store(self, vid, res):
+        kind = res["kind"]
         old = self.cached(vid)
         if not (old and old.get("kind") == "hq" and kind != "hq"):
             self.cache[vid] = (time.time() + 4 * 3600, res)
@@ -1306,6 +1437,11 @@ class Resolver:
                 return hit
             return self._extract(vid, kind)
         try:
+            if time.time() >= self._direct_off:
+                try:
+                    return self._store(vid, self._direct(vid))
+                except Exception as e:  # noqa: BLE001 – dann eben der lange Weg
+                    log(f"direkt {vid}: {str(e)[:100]}")
             return self._extract(vid, kind)
         finally:
             with self.queue_lock:
@@ -1336,6 +1472,8 @@ class Resolver:
         loc = self.local_info(vid)
         if loc:
             return loc
+        if failed == "fast":
+            self._direct_off = time.time() + 120
         if failed == "fast" and os.path.exists(COOKIES_TXT):
             return self._extract(vid, "hq")
         if failed in ("fast", "hq"):
@@ -1378,8 +1516,23 @@ class Resolver:
                         log(f"vorwärmen {v}: {str(e)[:100]}")
         threading.Thread(target=loop, daemon=True).start()
 
-    def prefetch(self, vids):
-        """Im Hintergrund nacheinander vorladen (neueste Wunschliste gewinnt)."""
+    def prefetch_fast(self, vids, done=None):
+        """Die nächsten Adressen sofort (schneller Weg) holen; done(vid) je Titel im Hauptthread."""
+        def work():
+            for v in vids:
+                try:
+                    if not self.local_info(v) and not self.cached(v):
+                        self._fast(v, "warm")
+                except Exception as e:  # noqa: BLE001
+                    log(f"vorladen {v}: {str(e)[:100]}")
+                    continue
+                if done:
+                    GLib.idle_add(lambda v=v: done(v) and False)
+        threading.Thread(target=work, daemon=True).start()
+
+    def prefetch(self, vids, done=None):
+        """Im Hintergrund nacheinander in bester Qualität vorladen (neueste Wunschliste gewinnt); done(vid) im Hauptthread."""
+        self.on_prefetched = done
         kind = "hq" if os.path.exists(COOKIES_TXT) else "fast"
         with self.queue_lock:
             self.wanted = [v for v in vids if not (self.cached(v) and self.cached(v).get("kind") == kind)
@@ -1399,6 +1552,9 @@ class Resolver:
                 self._extract(vid, kind)
             except Exception as e:  # noqa: BLE001
                 log(f"vorladen {vid}: {str(e)[:120]}")
+                continue
+            if self.on_prefetched:
+                GLib.idle_add(lambda v=vid, fn=self.on_prefetched: fn(v) and False)
 
 
 # ---------- mpv ----------
@@ -1511,6 +1667,7 @@ class Mpv:
         self.path = path or MPV_SOCK
         self.props = {}            # zuletzt gemeldete Eigenschaften (time-pos, duration …) + "loaded"
         self.sock = None
+        self.ao0 = None            # Tonausgabe aus der mpv-Konfiguration (vor dem stummen Vorladen)
         self.lock = threading.Lock()
         self.closing = False
         self.restarts = []
@@ -1554,7 +1711,7 @@ class Mpv:
         if self.sock is None:
             raise RuntimeError("mpv startet nicht")
         # Beobachter am LESE-Handle anmelden (Ereignisse gehen an den Client, der sie bestellt hat)
-        for i, p in enumerate(("time-pos", "duration", "pause", "volume", "idle-active", "paused-for-cache")):
+        for i, p in enumerate(("time-pos", "duration", "pause", "volume", "idle-active", "paused-for-cache", "ao")):
             data = (json.dumps({"command": ["observe_property", i + 1, p]}) + "\n").encode()
             if IS_WIN:
                 self.sock.sendall(data, reader=True)
@@ -1647,6 +1804,18 @@ class Mpv:
         else:
             self.cmd("loadfile", url, "replace", f"start={start}")
 
+    def preload(self, info):
+        """Titel angehalten und ohne Tonausgabe laden (kein zweiter Eintrag im Mixer) – go_live() spielt ihn sofort."""
+        self.props = {}
+        self.set("pause", True)
+        self.set("ao", "null")
+        self.set("user-agent", info["ua"])
+        self.loadfile(info["url"])
+
+    def go_live(self):
+        self.set("ao", self.ao0 or "")
+        self.set("pause", False)
+
     def read(self, sock):
         buf = b""
         while True:
@@ -1664,7 +1833,10 @@ class Mpv:
                     msg = json.loads(line)
                 except ValueError:
                     continue
-                if "event" in msg:
+                if msg.get("name") == "ao":
+                    if self.ao0 is None and "data" in msg:
+                        self.ao0 = msg["data"]
+                elif "event" in msg:
                     GLib.idle_add(self.on_event, msg)
 
     def quit(self):
@@ -2415,6 +2587,8 @@ class Player:
         self.restore_pos = 0
         self.eq = audiofx.normalize(setting("eq"))
         self.mpv2, self._xf = None, None                  # Standby-mpv + laufende Überblendung
+        self.radio_pool = taste.RadioPool()
+        self._pre = None                                  # im Standby-mpv vorgeladener Titel: {"vid", "info"}
         self.tap = SpecTap(lambda v: self.tap_sink(v))    # eingebautes Spektrum (Ersatz für cava), siehe SpecTap
         self.tap_sink = lambda v: None
         self.tap_on = spec_intern_wanted()
@@ -2423,8 +2597,8 @@ class Player:
         self.load_state()
         self.mpv.set("volume", self.volume)
         self.mpris = Mpris(self)
-        if setting("crossfade"):             # Standby-mpv erst nach dem ersten Zeichnen starten
-            GLib.timeout_add(2500, lambda: self.ensure_standby() and False)
+        # Standby-mpv (Überblendung, sofortiges „weiter“) erst nach dem ersten Zeichnen starten
+        GLib.timeout_add(2500, lambda: self.ensure_standby() and False)
         if self.current:  # nach dem Start: aktuellen Titel schon vorladen → Play geht sofort.
             # Erst nach dem ersten Zeichnen: der yt-dlp-Import (~0,6 s) hielt sonst das Fenster beim Aufbau auf.
             GLib.timeout_add(1200, lambda: self.prefetch(include_current=True) or False)
@@ -2483,7 +2657,49 @@ class Player:
 
     def _standby_restarted(self, m):
         m.set("volume", 0)
+        self._pre = None
+        if self._silent:
+            m.set("mute", True)
         self.apply_eq()
+
+    # ----- nächsten Titel im Standby-mpv bereithalten -----
+    def _preload_next(self, vid=None):
+        """Nächsten Titel angehalten in den Standby-mpv laden, sobald seine Adresse bekannt ist. vid = gerade aufgelöst."""
+        nxt = self.queue[self.index + 1]["videoId"] if 0 <= self.index < len(self.queue) - 1 else None
+        if self.mpv2 is None or self._xf is not None or self._mirror is not None or not nxt or vid not in (None, nxt):
+            return
+        try:
+            info = self.resolver.local_info(nxt) or self.resolver.cached(nxt)
+        except Exception:  # noqa: BLE001 – z. B. lokale Datei fehlt: meldet load()
+            return
+        if info and not (self._pre and self._pre["vid"] == nxt and self._pre["info"]["url"] == info["url"]):
+            self._pre = {"vid": nxt, "info": info}
+            self.mpv2.preload(info)
+
+    def _take_preloaded(self, t):
+        """Ist t im Standby-mpv bereit, sofort dorthin wechseln → True."""
+        x, b = self._pre, self.mpv2
+        if not x or x["vid"] != t["videoId"] or b is None or not b.props.get("loaded"):
+            return False
+        self._pre = None
+        self._swap_mpv()
+        b.go_live()
+        b.set("force-media-title", f"{t['artist']} - {t['title']}")
+        self.loading, self.paused = False, False
+        self.pos, self.dur = 0.0, b.props.get("duration") or t.get("duration") or 0
+        self.stream_info = x["info"]
+        self._retry_n.clear()
+        self._fail_streak = 0
+        return True
+
+    def _swap_mpv(self):
+        """Standby-mpv wird der spielende, der bisherige hält an und steht wieder bereit."""
+        a, b = self.mpv, self.mpv2
+        self.mpv, self.mpv2 = b, a
+        a.cmd("stop")
+        a.set("volume", 0)
+        b.set("volume", self.volume)
+        self._fade_t = time.monotonic()
 
     # ----- Equalizer -----
     def set_eq(self, eq):
@@ -2533,11 +2749,15 @@ class Player:
     def _xf_start(self, nxt, info):
         a, b, n = self.mpv, self.mpv2, setting("crossfade")
         t = self.queue[nxt]
-        b.props = {}
-        b.set("user-agent", info["ua"])
         b.set("volume", 0)
-        b.set("pause", False)
-        b.loadfile(info["url"])
+        pre, self._pre = self._pre, None
+        if not (pre and pre["vid"] == t["videoId"] and b.props.get("loaded")):
+            b.props = {}
+            b.set("user-agent", info["ua"])
+            b.loadfile(info["url"])
+        else:
+            info = pre["info"]
+        b.go_live()
         b.set("force-media-title", f"{t['artist']} - {t['title']}")
         self._xf = {"idx": nxt, "vid": t["videoId"], "info": info, "t0": time.monotonic(), "len": float(n),
                     "a": a, "b": b, "id": GLib.timeout_add(80, self._xf_tick)}
@@ -2589,12 +2809,8 @@ class Player:
             x["b"].set("volume", 0)
             x["a"].set("volume", self.volume)
             return
-        a, b = x["a"], x["b"]
-        self.mpv, self.mpv2 = b, a                        # Rollen tauschen
-        a.cmd("stop")
-        a.set("volume", 0)
-        b.set("volume", self.volume)
-        self._fade_t = time.monotonic()
+        b = x["b"]
+        self._swap_mpv()
         self.index = x["idx"]
         t = self.current
         self.gen += 1
@@ -2991,14 +3207,15 @@ class Player:
                 self.emit(f"notice:󰒝 {len(rest)} folgende titel gemischt – „{self.current.get('title', '')}“ läuft weiter")
                 return
         self._why = "wechsel"
+        self.radio_pool.start([])                # neue Liste: Reste eines alten Radios passen nicht dazu
         if shuffle:
             tracks = tracks[:]
             random.shuffle(tracks)
             start = 0
         self.queue, self.index = tracks, start
+        self.load()                       # erst spielen, dann die Listen neu zeichnen
         self.emit("queue_new")
         self.emit("queue")
-        self.load()
 
     def play_now(self, t):
         """Titel sofort spielen, Rest der Warteschlange bleibt dahinter."""
@@ -3013,8 +3230,8 @@ class Player:
             return
         self.queue.insert(self.index + 1, t)
         self.index += 1
-        self.emit("queue")
         self.load()
+        self.emit("queue")
 
     def add(self, t, next_=False):
         if self.jam_route(t, next_):
@@ -3336,8 +3553,8 @@ class Player:
             return
         keep = self.current and self.current["videoId"] == t["videoId"]
         res = [x for x in res if not is_disliked(x.get("videoId"))]
-        rest = drop_dupes(res, self.queue[:self.index + 1] if keep else [t])
-        rest = self.taste_now().rank(rest)[:taste.BATCH]          # nach Überspringverhalten sortiert, kurze Warteschlange
+        self.radio_pool.start(taste.refine(t, res, self.taste_now()))
+        rest = self._radio_take(self.queue[:self.index + 1] if keep else [t])      # kurze Warteschlange, der Rest bleibt im Topf
         for x in rest:
             x["_src"] = ("radio", t.get("title"))
         if self.current and self.current["videoId"] == t["videoId"]:
@@ -3345,7 +3562,13 @@ class Player:
             self.emit("queue")
             self.prefetch()
         else:
+            pool = self.radio_pool.pool
             self.play_tracks([t] + rest, src=("radio", t.get("title")))
+            self.radio_pool.start(pool)
+
+    def _radio_take(self, have):
+        tt = self.taste_now()
+        return self.radio_pool.take(taste.BATCH, have, lambda x: not is_disliked(x.get("videoId")) and tt.score(x) is not None, drop_dupes)
 
     _taste, _taste_at = None, 0.0
 
@@ -3405,23 +3628,32 @@ class Player:
         if cur is None or (getattr(self, "_extending", None) == cur["videoId"] and not then_next):
             return  # läuft schon (bzw. für diesen Titel schon versucht)
         self._extending = cur["videoId"]
-        self._ext_busy, self._ext_skips = True, 1
+        self._ext_skips = 1
 
-        def done(res):
-            self._ext_busy = False
+        def add():
             skips, self._ext_skips = self._ext_skips, 1
-            if isinstance(res, Exception):
-                self.emit(f"error:autoplay: {res}")
-                return
-            new = drop_dupes([x for x in res if not is_disliked(x.get("videoId"))], self.queue)
-            new = self.taste_now().rank(new)[:taste.BATCH]
+            new = self._radio_take(self.queue)
             for x in new:
                 x["_src"] = ("autoplay", cur.get("title"))
             self.queue += new
-            self.emit("queue")
             if then_next and self.index + 1 < len(self.queue):
                 self.index = min(self.index + skips, len(self.queue) - 1)
                 self.load()
+            self.emit("queue")
+            return new
+
+        def done(res):
+            self._ext_busy = False
+            if isinstance(res, Exception):
+                self.emit(f"error:autoplay: {res}")
+                return
+            self.radio_pool.start(taste.refine(cur, res, self.taste_now()))
+            add()
+            self.prefetch()
+        if self.radio_pool.pool and add():         # laufendes Radio der Reihe nach weiter, erst danach ein neues holen
+            self.prefetch()
+            return
+        self._ext_busy = True
         tui.background(self.music.radio, cur["videoId"], done=done)
 
     def like(self, on=None):
@@ -3508,11 +3740,27 @@ class Player:
         self.loading, self.started = True, True
         self.pos, self.dur = resume, t.get("duration") or 0
         self.stream_info = None
+        failed, self._retry_kind = self._retry_kind, None
+        # erst der Ton, dann die Anzeige: liegt der Titel schon bereit, spielt er, bevor irgendetwas neu gezeichnet wird
+        hit = None
+        if not failed and not (PLAY_NEEDS_LOGIN and not localmusic.is_local(t)):
+            if not resume and self._take_preloaded(t):
+                hit = True
+            else:
+                try:
+                    hit = self.resolver.local_info(t["videoId"]) or self.resolver.cached(t["videoId"])
+                except Exception:  # noqa: BLE001 – z. B. Datei fehlt: stream_for meldet es gleich
+                    pass
+                if hit:
+                    self._play_info(t, hit, resume)
+        if not hit and not failed:
+            self.mpv.cmd("stop")             # der alte Titel soll nicht weiterlaufen, während der neue gesucht wird
         self.emit("track")
         self.emit("state")
         self._begin_track(t)
-
-        failed, self._retry_kind = self._retry_kind, None
+        if hit:
+            self.prefetch()
+            return
 
         def done(res):
             if gen != self.gen:  # inzwischen anderer Titel gewählt
@@ -3537,16 +3785,21 @@ class Player:
                     return
                 GLib.timeout_add(1200, lambda: gen == self.gen and self.next(auto=True) and False)
                 return
-            self.stream_info = res
-            self.mpv.set("user-agent", res["ua"])
-            self.mpv.loadfile(res["url"], resume)
-            self.mpv.set("pause", False)
-            if self.paused:                 # mpv meldet „nicht pausiert“ nur bei Änderung – hier selbst nachziehen
-                self.paused = False
+            was_paused = self.paused
+            self._play_info(t, res, resume)
+            if was_paused:
                 self.emit("state")
-            self.mpv.set("force-media-title", f"{t['artist']} - {t['title']}")
             self.prefetch()
         tui.background(self.stream_for, t["videoId"], failed, done=done)
+
+    def _play_info(self, t, info, resume):
+        """Aufgelösten Titel im spielenden mpv starten."""
+        self.stream_info = info
+        self.mpv.set("user-agent", info["ua"])
+        self.mpv.loadfile(info["url"], resume)
+        self.mpv.set("pause", False)
+        self.paused = False                  # mpv meldet „nicht pausiert“ nur bei Änderung – hier selbst nachziehen
+        self.mpv.set("force-media-title", f"{t['artist']} - {t['title']}")
 
     def stream_for(self, vid, failed=None):
         if PLAY_NEEDS_LOGIN and not localmusic.is_local(vid):
@@ -3554,8 +3807,13 @@ class Player:
         return self.resolver.get(vid, failed)
 
     def prefetch(self, include_current=False):
-        start = self.index if include_current else self.index + 1
-        self.resolver.prefetch([t["videoId"] for t in self.queue[max(0, start):self.index + 3]])
+        start = max(0, self.index if include_current else self.index + 1)
+        vids = [t["videoId"] for t in self.queue[start:self.index + 4]]
+        self._preload_next()
+        self.resolver.prefetch_fast(vids, self._preload_next)
+        # beste Qualität (yt-dlp, mehrere Sekunden Rechenzeit) erst, wenn der Titel nicht gleich weitergeskippt wird
+        gen = self.gen
+        GLib.timeout_add(4000, lambda: gen == self.gen and self.resolver.prefetch(vids[:2], self._preload_next) and False)
 
     def on_mpv(self, msg):
         ev = msg.get("event")

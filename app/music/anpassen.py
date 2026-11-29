@@ -12,7 +12,7 @@ CTL_DEFAULT = ["shuffle", "repeat", "sleep", "mixer", "autoplay", "pixel", "volu
 CTL_NAMES = {"shuffle": "󰒝 mischen", "repeat": "󰑗 wiederholen", "sleep": "󰒲 schlaf-timer", "mixer": "󰓃 klang / mixer",
              "autoplay": "󰑐 autoplay", "volume": "󰕾 lautstärke", "lyrics": "󰍰 lyrics", "artist": "󰠃 künstler",
              "album": "󰀥 album", "recommend": "󰡉 an freunde empfehlen", "menu": "⋮ titel-menü", "pixel": "󱗼 raster / foto"}
-LIB_DEFAULT = ["quick", "konto", "likes", "coll", "local", "stats"]
+LIB_DEFAULT = ["konto", "coll", "likes", "local", "stats", "quick"]
 LIB_NAMES = {"quick": "󰝚 schnellauswahl", "konto": "󰀄 konto", "likes": "󰋑 lieblingssongs (lokal)",
              "coll": "󰲸 sammlung (playlists …)", "local": "󰉋 lokale musik", "stats": "󰄨 hörverhalten"}
 
@@ -52,11 +52,11 @@ class AnpassenMixin:
         self._ctl_widgets = {
             "shuffle": self.shuffle_btn, "repeat": self.repeat_btn, "sleep": self.sleep_btn, "mixer": self.sound_btn,
             "autoplay": self.auto_chk, "volume": self._vol_box,
-            "lyrics": tui.Button("󰍰 lyrics", lambda: self.show_tab("lyrics"), tooltip="Liedtext mitlesen"),
-            "artist": tui.Button("󰠃 künstler", lambda: cur() and self.open_artist(cur()), tooltip="Künstlerseite"),
-            "album": tui.Button("󰀥 album", album, tooltip="Album öffnen"),
-            "recommend": tui.Button("󰡉 empfehlen", recommend, tooltip="An alle Freunde empfehlen"),
-            "menu": tui.Button("⋮ menü", menu, tooltip="Alles zu diesem Titel"),
+            "lyrics": tui.Button("󰍰", lambda: self.show_tab("lyrics"), tooltip="Liedtext mitlesen"),
+            "artist": tui.Button("󰠃", lambda: cur() and self.open_artist(cur()), tooltip="Künstlerseite"),
+            "album": tui.Button("󰀥", album, tooltip="Album öffnen"),
+            "recommend": tui.Button("󰡉", recommend, tooltip="An alle Freunde empfehlen"),
+            "menu": tui.Button("⋮", menu, tooltip="Alles zu diesem Titel"),
             "pixel": self.pixel_btn,
         }
         self.attach_pixel_menu(self.pixel_btn)
@@ -274,13 +274,19 @@ class AnpassenMixin:
             stored = list(stored) + ["pixel"] if "pixel" not in stored else stored
             engine.set_setting("ctl_bar", stored)
         bar = [x for x in (stored or CTL_DEFAULT) if x in self._ctl_widgets]
-        for k in bar:
-            self._ctl_widgets[k].set_halign(Gtk.Align.START)     # nicht auf die Zeilenbreite auseinanderziehen
-            opts.append(self._ctl_widgets[k])
-            fc = self._ctl_widgets[k].get_parent()
-            if fc is not None:
-                fc.set_halign(Gtk.Align.START)
-                fc.set_hexpand(False)
+        tui.clear(self.ctl_long)
+        for k in ("autoplay", "volume"):                         # eigene Zeile, zu breit fürs Symbolraster
+            if k in bar:
+                self.ctl_long.append(self._ctl_widgets[k])
+        icons = [self.radio_btn, self.lyr_btn, self.vis_btn, self.web_btn] + \
+                [self._ctl_widgets[k] for k in bar if k not in ("autoplay", "volume", "lyrics")]
+        per = -(-len(icons) // -(-len(icons) // 6))              # gleich volle Reihen, höchstens 6 nebeneinander
+        opts.set_min_children_per_line(per)
+        opts.set_max_children_per_line(per)
+        for w in icons:
+            w.set_valign(Gtk.Align.FILL)
+            opts.append(w)
+        self.schedule_relayout()
 
     # ---------- Bibliothek: Reihenfolge ----------
     def apply_lib_order(self):
@@ -399,7 +405,7 @@ class AnpassenMixin:
         return True
 
     def _quick_cols_now(self):
-        w = (self.get_width() - 30) if self.get_width() > 30 else 800       # Fensterbreite, nicht Kastenbreite (der blähte sich selbst auf)
+        w = (self.page_w() - 30) if self.get_width() > 30 else 800       # Fensterbreite, nicht Kastenbreite (der blähte sich selbst auf)
         return max(1, (w - 40) // (self.quick_side() + 12))
 
     def _quick_play(self, t):
@@ -444,17 +450,14 @@ class AnpassenMixin:
     # ---------- Anpassen-Popover ----------
     def build_customize(self):
         btn = tui.Button("󰏫", self.customize_menu, tooltip="Anpassen: Leiste unter „steuerung“, Bibliothek, Schnellauswahl")
-        btn.set_valign(Gtk.Align.START)
+        btn.set_valign(Gtk.Align.FILL)
         self.cust_btn = btn
-        # Stift ganz rechts in der Leiste (nicht mehr in der Kopfzeile)
-        box = self.ctl_opts.get_parent()
-        opts = self.ctl_opts
-        nxt = opts.get_prev_sibling()
+        # Stift ganz rechts neben dem Symbolraster
+        box, opts = self.ctl_opts.get_parent(), self.ctl_opts
+        prev = opts.get_prev_sibling()
         box.remove(opts)
-        opts.set_hexpand(False)
-        row = hbox(opts, label("", hexpand=True), btn, spacing=8)
-        box.insert_child_after(row, nxt)
-        self.ctl_opts_row = row
+        self.ctl_opts_row = hbox(opts, btn, spacing=6)
+        box.insert_child_after(self.ctl_opts_row, prev)
 
     def customize_menu(self, anchor=None):
         anchor = anchor if isinstance(anchor, Gtk.Widget) else self.cust_btn

@@ -285,8 +285,22 @@ def clear(box):
 def release_later(*widgets):
     """Entfernte Widgets kurz danach freigeben (siehe release_tree). Das Wurzel-Widget behält seine Attribute,
     falls noch Code darauf zeigt – nur seine Handler und alles darunter werden gelöst."""
-    if widgets:
-        GLib.idle_add(lambda: ([release_tree(w, keep_root_dict=True) for w in widgets], False)[1])
+    todo = []                                   # (widget, ist Wurzel): Kinder einzeln, die Wurzel zuletzt
+    for w in widgets:
+        todo.append((w, True))
+        c = w.get_first_child()
+        while c is not None:
+            todo.append((c, False))
+            c = c.get_next_sibling()
+
+    def step():                                 # höchstens ~4 ms am Stück – große Listen hielten sonst die Oberfläche an
+        end = time.monotonic() + 0.004
+        while todo and time.monotonic() < end:
+            w, root = todo.pop()
+            release_tree(w, keep_root_dict=root)
+        return bool(todo)
+    if todo:
+        GLib.idle_add(step)
 
 
 def _die_with_parent():
