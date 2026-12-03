@@ -2,6 +2,11 @@
 
 <!-- Regeln: nur, was Nutzende in der App sehen oder tun können. Nicht hinein: Server-Seite (Verwaltung, Admin, was der Betreiber tun kann, stille Uploads/Kürzungen), Fehlersuche/Diagnose für den Entwickler, interne Umbauten. -->
 
+## 2.12.1 (2026-12-04)
+- **Künstlerseite** öffnet jetzt immer die richtige Person – vorher landete ein Klick auf manche Namen bei jemand anderem (z. B. „martn“ → Martin Garrix) oder bei „künstler nicht gefunden“.
+- Eine Freundschaftsanfrage mehrfach annehmen legt die Person nicht mehr mehrfach an.
+- **Suche:** „wahrscheinlich gemeint“ zeigt die Künstler·in mit genau dem gesuchten Namen, auch wenn YouTube den Namen „korrigiert“ (z. B. „martn“).
+
 ## 2.12.0 (2026-11-29)
 - **Schneller:** ein angeklickter Titel spielt nach Sekundenbruchteilen statt mehreren Sekunden; weiter (`n`) wechselt sofort, weil der nächste Titel schon bereitliegt.
 - **Neue Aufteilung wie in der Handy-App:** im breiten Fenster steht „jetzt“ dauerhaft rechts, links blätterst du durch Startseite, Warteschlange, Bibliothek und Suche. Im schmalen Fenster gibt es auf allen anderen Seiten unten einen Mini-Player.

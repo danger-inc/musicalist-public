@@ -723,11 +723,21 @@ class Music:
         return self.yt.search(q, filter="albums", limit=6)[:5]
 
     def top_result(self, q):
-        """Bester Treffer der ungefilterten Suche (Titel, Künstler, Album …) oder None."""
-        for r in self.yt.search(q, limit=1):
-            if r.get("category") == "Top result":
-                return r
-        return None
+        """Bester Treffer der ungefilterten Suche (Titel, Künstler, Album …) oder None. YouTube korrigiert dabei
+        Namen („martn“ → Marten/Martin): passt der Treffer nicht genau, gewinnt eine Künstler·in mit exakt dem Namen."""
+        top = next((r for r in self.yt.search(q, limit=1) if r.get("category") == "Top result"), None)
+        name = q.strip().lower()
+        names = {str((top or {}).get(k) or "").lower() for k in ("title", "artist")} | \
+            {(a.get("name") or "").lower() for a in (top or {}).get("artists") or []}
+        if name and not any(name in n for n in names):      # „blinding lights“ steckt in „… (Official Video)“ → bleibt
+            try:
+                exact = next((r for r in self.yt.search(q, filter="artists", limit=3, ignore_spelling=True)
+                              if (r.get("artist") or "").lower() == name and r.get("browseId")), None)
+                if exact:
+                    return dict(exact, category="Top result", resultType="artist")
+            except Exception:  # noqa: BLE001 – dann bleibt YouTubes Treffer
+                pass
+        return top
 
     def suggestions(self, q):
         return self.yt.get_search_suggestions(q)
@@ -950,13 +960,22 @@ class Music:
             pick = next((sh for sh in shelves if any(isinstance(c, dict) and c.get("videoId") for c in sh.get("contents", []))), None)
         return [t for t in map(track, (pick or {}).get("contents", [])) if t]
 
-    def artist_id(self, name):
-        """Künstler-ID per Suche (für Titel, die ohne ID gespeichert wurden)."""
+    def artist_id(self, name, vid=None):
+        """Künstler-ID für Titel ohne gespeicherte ID: erst aus dem Titel selbst (sicher), sonst Suche
+        OHNE Autokorrektur (sonst „martn“ → Martin Garrix), exakter Name zuerst."""
         name = (name or "").split(",")[0].strip()
-        for r in self.yt.search(name, filter="artists", limit=3) if name else []:
-            if r.get("browseId"):
-                return r["browseId"]
-        return None
+        if vid:
+            try:
+                tr = self.yt.get_watch_playlist(vid, limit=1).get("tracks") or []
+                arts = [a for a in (tr[0].get("artists") or []) if a.get("id")] if tr else []
+                pick = next((a for a in arts if a["name"].lower() == name.lower()), arts[0] if arts else None)
+                if pick:
+                    return pick["id"]
+            except Exception:
+                pass                  # lokale Datei o. Ä. → Namenssuche
+        res = [r for r in self.yt.search(name, filter="artists", limit=5, ignore_spelling=True) if r.get("browseId")] if name else []
+        return next((r["browseId"] for r in res if (r.get("artist") or "").lower() == name.lower()),
+                    res[0]["browseId"] if res else None)
 
     # ----- Wiedergaben an YouTube melden (wie die Website: Verlauf, „diesen Monat gehört“, Empfehlungen) -----
     CPNA = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
@@ -1791,7 +1810,11 @@ class Mpv:
             except (OSError, ValueError):
                 pass
 
+    _pause_t = 0.0
+
     def set(self, prop, value):
+        if prop == "pause":
+            self._pause_t = time.monotonic()      # für „pause von außen“ in Player.on_mpv
         self.cmd("set_property", prop, value)
 
     def loadfile(self, url, start=0):
@@ -3853,6 +3876,8 @@ class Player:
             elif name == "pause" and val is not None:
                 if not val and not self.started:
                     return              # leerer mpv (Start/Neustart) meldet „nicht pausiert“ – es läuft aber nichts
+                if val and not self.paused and time.monotonic() - self.mpv._pause_t > 3:
+                    self._outside_pause()
                 self.paused = val
                 self.journal.paused(val)
                 self.emit("state")
@@ -3890,6 +3915,19 @@ class Player:
                 self._retry_n.pop(vid, None)
                 self.emit(f"error:wiedergabe fehlgeschlagen ({msg.get('file_error', '')})")
         return False
+
+    def _outside_pause(self):
+        """mpv hat pausiert, ohne dass musicalist es verlangt hat (Windows-Medientasten/SMTC, Kopfhörer, Gerätewechsel …).
+        Ursache des „pausiert einfach nach einer Weile“ (Windows) noch unbekannt → festhalten in DATA/pausen.log."""
+        t = self.current or {}
+        line = (f"{time.strftime('%Y-%m-%d %H:%M:%S')} pause von außen: pos={self.pos:.0f}/{self.dur or 0:.0f} "
+                f"ao={self.mpv.props.get('ao')} loading={self.loading} vid={t.get('videoId')} {t.get('title', '')[:40]}")
+        log(line)
+        try:
+            with open(os.path.join(DATA, "pausen.log"), "a", encoding="utf-8") as f:
+                f.write(line + "\n")
+        except OSError:
+            pass
 
     # ----- Zustand speichern -----
     def save_soon(self):

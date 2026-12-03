@@ -337,7 +337,7 @@ class LibraryMixin:
                 return
             t["artistId"] = res
             self.open_detail("artist", res)
-        tui.background(self.p.music.artist_id, t["artist"], done=done)
+        tui.background(self.p.music.artist_id, t["artist"], t.get("videoId"), done=done)
 
     def fill_artist(self, ident, d):
         """Künstlerseite: Top-Titel, dann Alben, Singles, ähnliche Künstler."""

@@ -226,7 +226,8 @@ class Friends:
         self._playing = False
         self._cur = None
         self._chat_lock = threading.Lock()
-        self.friends = list(engine.setting("friends") or [])     # [{secret,name,prof,at}]
+        # [{secret,name,prof,at}], je Code einmal (ältere Versionen konnten doppelt speichern)
+        self.friends = list({f["secret"]: f for f in engine.setting("friends") or []}.values())
         self.recs = list(engine.setting("friends_recs") or [])
         self.recent = list(engine.setting("friends_recent") or [])
         player.listeners.append(self._on_player)
@@ -1253,6 +1254,9 @@ class Friends:
             raise ValueError("schon in deiner liste")
         prof, at = self.fetch(sec)
         f = {"secret": sec, "name": (prof or {}).get("name") or "freund", "prof": prof, "at": at, "t": int(time.time() * 1000)}
+        # der Abruf dauert bei zähem Netz: inzwischen kann dieselbe Person schon eingetragen sein (mehrfach geklickt)
+        if any(x["secret"] == sec for x in self.friends):
+            return f["name"]
         self.friends.append(f)
         gone = self.gone
         if gone.pop(sec, None) is not None:
