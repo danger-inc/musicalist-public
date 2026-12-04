@@ -2,6 +2,9 @@
 
 <!-- Regeln: nur, was Nutzende in der App sehen oder tun können. Nicht hinein: Server-Seite (Verwaltung, Admin, was der Betreiber tun kann, stille Uploads/Kürzungen), Fehlersuche/Diagnose für den Entwickler, interne Umbauten. -->
 
+## 2.12.2 (2026-12-04)
+- **Marmelade ohne App jetzt auch übers Internet:** der QR-Code führt Gäste auf eine Seite im Browser – Namen eintippen, suchen und Lieder wünschen, auch mit mobilen Daten statt nur im selben WLAN.
+
 ## 2.12.1 (2026-12-04)
 - **Künstlerseite** öffnet jetzt immer die richtige Person – vorher landete ein Klick auf manche Namen bei jemand anderem (z. B. „martn“ → Martin Garrix) oder bei „künstler nicht gefunden“.
 - Eine Freundschaftsanfrage mehrfach annehmen legt die Person nicht mehr mehrfach an.

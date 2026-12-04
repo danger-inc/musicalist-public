@@ -19,6 +19,7 @@ from friends import relay_open
 PORT = 37530
 TYPE = "_musicalist-jam._tcp.local."
 ALPHA = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"       # ohne 0/O, 1/I
+WEB = "https://musicserver.tailf63251.ts.net/jam#"   # Gastseite ohne App (Code nach „#“ geht nie an den Server)
 RELAY = "https://ntfy.sh"                       # Internet-Weg (Ende-zu-Ende verschlüsselt, wie Jam.kt)
 
 
@@ -1046,11 +1047,27 @@ def _net_stop(self):
 
 def _net_host(self):
     code = self.code
+    self._net_search_at = {}
 
     def on_msg(m):
         name = (m.get("name") or "gast")[:24] or "gast"
         key = _gkey(name, m.get("dev"))
-        if m.get("k") in ("hello", "add", "ctl") and key in self.kicked:
+        if m.get("k") in ("hello", "add", "ctl", "search") and key in self.kicked:
+            return
+        if m.get("k") == "search":                 # Browser-Gast übers Internet (Gastseite /jam auf dem Server) sucht über uns
+            now = time.time()
+            rid, q = str(m.get("rid") or "")[:16], str(m.get("q") or "")[:80].strip()
+            if rid and q and now - self._net_search_at.get(key, 0) >= 0.8:
+                self._net_search_at[key] = now
+
+                def answer():
+                    try:
+                        r = [{"id": o["id"], "t": (o.get("t") or "")[:70], "a": (o.get("a") or "")[:50], "d": o.get("d") or 0}
+                             for o in self.search(q)[:8]]
+                        _publish(code, {"k": "res", "rid": rid, "r": r})
+                    except Exception as e:  # noqa: BLE001
+                        engine.log(f"jam netz suche: {e!r}")
+                threading.Thread(target=answer, daemon=True, name="jam-netz-suche").start()
             return
         if m.get("k") == "hello":
             self._seen(name, key, str(m.get("p") or ""))

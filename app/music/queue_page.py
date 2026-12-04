@@ -147,17 +147,17 @@ class QueueMixin:
             if collapsed:
                 return False
             url = j.url() if j.lan_ok else None
-            qr = __import__("jam").qr_matrix(url) if url else None
+            qr = __import__("jam").qr_matrix(__import__("jam").WEB + j.code)
             info = vbox(spacing=2)
             info.append(label("code", "dim"))
             big = label(j.code, "accent")
             big.set_markup(f"<span size='xx-large' weight='bold'>{j.code[:3]} {j.code[3:]}</span>")
             info.append(big)
             info.append(label("app (handy oder pc): marmelade beitreten → code – klappt überall, auch übers internet. "
-                              "browser ohne app: qr-code, nur im selben wlan.", "dim", wrap=True))
+                              "browser ohne app: qr-code scannen – klappt auch mit mobilen daten.", "dim", wrap=True))
             info.append(label("internet: " + (j.net_status or "startet …"), "accent" if j.net_status == "verbunden" else "dim"))
             if url:
-                a = label(url.split("/?")[0], "dim")
+                a = label("im wlan auch: " + url.split("/?")[0], "dim")
                 a.set_selectable(True)
                 info.append(a)
             info.set_hexpand(True)

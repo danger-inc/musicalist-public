@@ -434,7 +434,7 @@ class TvPage(Gtk.Box):
             box.append(label("code – in der app (handy oder pc): marmelade beitreten", "dim", xalign=0.5))
             box.append(big)
             url = j.url() if j.lan_ok else None
-            qr = jm.qr_matrix(url) if url else None
+            qr = jm.qr_matrix(jm.WEB + j.code)
             if qr:
                 n = len(qr)
                 cell = max(4, 240 // n)
@@ -452,7 +452,7 @@ class TvPage(Gtk.Box):
                     cr.fill()
                 area.set_draw_func(draw)
                 box.append(area)
-                box.append(label("qr-code: browser ohne app, nur im selben wlan", "dim", xalign=0.5))
+                box.append(label("qr-code: im browser mitmachen, ohne app", "dim", xalign=0.5))
             box.append(label("internet: " + (j.net_status or "startet …"), "accent" if j.net_status == "verbunden" else "dim", xalign=0.5))
             import time as _t
             for key, k in list(j.knocks.items()):
