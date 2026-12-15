@@ -348,11 +348,14 @@ class LibraryMixin:
         self.detail_panel.set_title(f"󰠃 {esc(d['name'])} <span alpha='60%'>künstler{esc(sub)}</span>", markup=True)
         box = self.detail_box
         btns = hbox(spacing=8)
+        if d.get("all_songs"):
+            btns.append(tui.Button("󰒝 zufällig", lambda: self.play_artist(ident, shuffle=True)))
         if d.get("radio"):
-            btns.append(tui.Button("󰐹 radio", lambda: self.play_playlist_id(d["radio"], "radio"),
+            btns.append(tui.Button("󰐹 radio", lambda: (setattr(self.p, "ctx_once", ("radio", d["name"])),
+                                                       self.play_playlist_id(d["radio"], "radio")),
                                    tooltip="Mix aus diesem Künstler und ähnlicher Musik"))
         if d.get("all_songs"):
-            btns.append(tui.Button("alle titel ›", lambda: self.open_detail("playlist", d["all_songs"])))
+            btns.append(tui.Button("󰝚 alle titel · aufrufe und jahre ›", lambda: self.open_detail("artist_songs", ident)))
         if d.get("channelId") and self.account is not None:
             sub = tui.Button("", None)
             state = {"on": d.get("subscribed")}
@@ -385,13 +388,20 @@ class LibraryMixin:
             h = label(txt, "accent", xalign=0)
             h.set_margin_top(10)
             box.append(h)
-        if tracks:
+        if tracks and d.get("all_songs"):
+            top = tui.Button("top-titel ›", lambda: self.open_detail("artist_songs", ident), tooltip="alle titel")
+            top.set_halign(Gtk.Align.START)
+            top.set_margin_top(10)
+            box.append(top)
+        elif tracks:
             head("top-titel")
         for i, t in enumerate(tracks):
-            row = track_row(t, lambda i=i: self.p.play_tracks(tracks, start=i),
+            play = (lambda i=i, t=t: self.play_artist(ident, t["videoId"])) if d.get("all_songs") else \
+                (lambda i=i: self.p.play_tracks(tracks, start=i))
+            row = track_row(t, play,
                             [("+", "An Warteschlange anhängen", lambda t=t: self.p.add(t)),
                              ("»", "Als nächstes spielen", lambda t=t: self.p.add(t, next_=True))],
-                            menus=self.songs)
+                            menus=self.songs, known=t.get("plays") or "")
             row.mark.set_label(str(i + 1))
             box.append(row)
         for key, title, glyph, kind in (("albums", "alben", "󰀥", "album"), ("singles", "singles & eps", "󰀥", "album"),
@@ -400,6 +410,55 @@ class LibraryMixin:
                 head(title)
                 for c in d[key]:
                     box.append(coll_row(glyph, c["title"], c["sub"], lambda k=kind, i=c["id"]: self.open_detail(k, i)))
+
+    def play_artist(self, cid, vid=None, shuffle=False):
+        """Alle Titel der Künstler:in als Warteschlange, ab vid – nichts Fremdes dahinter."""
+        def done(res):
+            if isinstance(res, Exception) or not res[1]:
+                self.say("künstler-titel ließen sich nicht laden", error=True)
+                return
+            name, tracks = res
+            start = next((i for i, t in enumerate(tracks) if t["videoId"] == vid), 0)
+            self.p.play_tracks([dict(t) for t in tracks], start=start, shuffle=shuffle, src=("künstler", name))
+        tui.background(self.p.music.artist_all, cid, done=done)
+
+    artist_sort = "plays"
+
+    def fill_artist_songs(self, ident, name, tracks):
+        """Alle Titel: nach Aufrufen oder chronologisch (Jahres-Überschriften)."""
+        self.detail_names[("artist_songs", ident)] = name
+        self.detail_tracks = tracks
+        self.detail_panel.set_title(f"󰠃 {esc(name)} <span alpha='60%'>alle titel · {len(tracks)}</span>", markup=True)
+        box = self.detail_box
+        tui.clear(box)
+        chrono = self.artist_sort == "year"
+        btns = hbox(spacing=8)
+        for key, text in (("plays", "󰈸 aufrufe"), ("year", "󰃭 chronologisch")):
+            def pick(key=key):
+                self.artist_sort = key
+                self.fill_artist_songs(ident, name, tracks)
+            b = tui.Button(text, pick)
+            if self.artist_sort == key:
+                b.add_css_class("on")
+            btns.append(b)
+        shown = sorted(tracks, key=lambda t: -int(t.get("year") or 0)) if chrono else tracks
+        btns.append(tui.Button("󰐊 abspielen", lambda: self.p.play_tracks([dict(t) for t in shown], src=("künstler", name))))
+        btns.append(tui.Button("󰒝 zufällig", lambda: self.p.play_tracks([dict(t) for t in shown], shuffle=True,
+                                                                       src=("künstler", name))))
+        box.append(btns)
+        year = None
+        for i, t in enumerate(shown):
+            if chrono and t.get("year") != year:
+                year = t.get("year")
+                h = label(year or "ohne jahr", "accent", xalign=0)
+                h.set_margin_top(10)
+                box.append(h)
+            row = track_row(t, lambda i=i: self.p.play_tracks([dict(x) for x in shown], start=i, src=("künstler", name)),
+                            [("+", "An Warteschlange anhängen", lambda t=t: self.p.add(t)),
+                             ("»", "Als nächstes spielen", lambda t=t: self.p.add(t, next_=True))],
+                            menus=self.songs, known=t.get("plays") or "")
+            row.mark.set_label(str(i + 1))
+            box.append(row)
 
     def play_playlist_id(self, pid, name):
         def done(res):
@@ -414,7 +473,7 @@ class LibraryMixin:
                   "subs": ("󰠃 abonnierte künstler", "artist", "󰠃"),
                   "podlib": ("󰦖 podcasts", "podcast", "󰦖"),
                   "new": ("󰎈 neu von deinen künstlern", "album", "󰀥")}
-    DETAIL_NAMES = {"album": "album", "artist": "künstler", "history": "verlauf", "podcast": "podcast",
+    DETAIL_NAMES = {"album": "album", "artist": "künstler", "artist_songs": "alle titel", "history": "verlauf", "podcast": "podcast",
                     "subs": "abos", "podlib": "podcasts", "new": "neu", "local": "lokal", "stats": "rückblick"}
     LOCAL_SHOWN, LOCAL_QUEUE = 150, 300
 
@@ -450,7 +509,7 @@ class LibraryMixin:
             return f"{base}playlist?list={ident}"
         if kind == "podcast":
             return f"{base}playlist?list={ident[4:] if ident.startswith('MPSP') else ident}"
-        if kind == "artist":
+        if kind in ("artist", "artist_songs"):
             return f"{base}channel/{ident}"
         if kind == "album":
             return f"{base}browse/{ident}"
@@ -505,7 +564,8 @@ class LibraryMixin:
             self.fill_local(ident)
             return
         fn = {"playlist": self.p.music.playlist, "album": self.p.music.album, "podcast": self.p.music.podcast,
-              "artist": self.p.music.artist, "history": lambda _i: ("verlauf", self.p.music.history()),
+              "artist": self.p.music.artist, "artist_songs": self.p.music.artist_all,
+              "history": lambda _i: ("verlauf", self.p.music.history()),
               "subs": lambda _i: self.p.music.subscriptions(), "podlib": lambda _i: self.p.music.podcast_library(),
               "new": lambda _i: self.p.music.new_releases(),
               "m_album": lambda _i: self._merged("album"), "m_playlist": lambda _i: self._merged("playlist"),
@@ -522,6 +582,9 @@ class LibraryMixin:
                 return
             if kind == "artist":
                 self.fill_artist(ident, res)
+                return
+            if kind == "artist_songs":
+                self.fill_artist_songs(ident, *res)
                 return
             if kind in self.COLL_KINDS:
                 title, opens, glyph = self.COLL_KINDS[kind]

@@ -1,4 +1,6 @@
 # musicalist – Einstellungen-Seite (Teil von MusicWindow, siehe ui.py). Methoden greifen auf self (das Hauptfenster) zu.
+import json, re
+import usage
 import os, time
 
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Graphene, Gtk, Pango, PangoCairo
@@ -22,6 +24,7 @@ class SettingsMixin:
         page.append(tui.Panel("󰀄 konto", self.set_acct))
         self.fill_settings_account()
         page.append(tui.theme_panel())
+        page.append(self.build_usage())
         panel = tui.Panel("einstellungen")
         self.hover_chk = tui.Check("vorschau-karte am unteren bildschirmrand (hover)", engine.setting("hover"),
                                    self.set_hover,
@@ -102,6 +105,39 @@ class SettingsMixin:
         self.add_page("settings", page)
         self.on_hover_changed = None       # setzt musicd: schaltet die Vorschau live ein/aus
         self.on_desk_changed = None        # setzt musicd: Anzeige auf dem Hintergrund an/aus/verschieben
+
+    def build_usage(self):
+        """Nutzungsdaten: Opt-in, was genau gesendet wird, löschen."""
+        panel = tui.Panel("󰄨  nutzungsdaten")
+        show = label("", "dim", xalign=0, wrap=True)
+        show.set_selectable(True)
+        show.set_visible(False)
+
+        def preview():
+            show.set_visible(not show.get_visible())
+            if show.get_visible():
+                ac = self.p.account
+                text = json.dumps(usage.package(self.p.journal.load(), ac._version() if ac else "?"), ensure_ascii=False, indent=1)
+                show.set_label(re.sub(r"\[[^\]]*\]", lambda m: " ".join(m.group(0).split()), text))
+
+        def switch(on):
+            usage.set_on(on)
+            show.set_visible(False)
+
+        def delete():
+            ac = self.p.account
+            if ac is None or not ac.on:
+                self.say("ohne konto liegt nichts auf dem server")
+                return
+            tui.background(ac.delete_usage, done=lambda r: self.say(f"löschen: {r}", error=True) if isinstance(r, Exception)
+                           else self.say("nutzungsdaten auf dem server gelöscht"))
+        panel.body.append(tui.Check("nutzungsdaten mit dem entwickler teilen", usage.on(), switch))
+        panel.body.append(label("unter deinem kontonamen: welche knöpfe und seiten wie oft, woher titel starten und übersprungen werden, "
+                                "hörzeit je stunde, wartezeiten und fehler. keine titel, künstler, suchbegriffe oder chats. "
+                                "gesendet wird nur mit konto.", "dim", wrap=True, xalign=0))
+        panel.body.append(hbox(tui.Button("was wird gesendet?", preview), tui.Button("meine daten löschen", delete, danger=True), spacing=8))
+        panel.body.append(show)
+        return panel
 
     def fill_settings_account(self):
         box = getattr(self, "set_acct", None)

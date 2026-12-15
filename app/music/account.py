@@ -16,6 +16,8 @@ import time
 import urllib.error
 import urllib.request
 
+from gi.repository import GLib
+
 import engine
 
 DEFAULT_URL = "https://musicserver.tailf63251.ts.net"
@@ -607,6 +609,8 @@ class Account:
 
     crowns = None                    # Antwort von GET /v1/crowns: {"total", "weeks": [{"period", "cats", "names", "values"}], …}
     friend_crowns = None             # {name: Kronen} der Freund·innen (GET /v1/crowns/of)
+    dj = None                        # GET /v1/dj: {"total": {name, crowns, set}|None, "week": …}
+    crowns_by_name = {}              # Kronen einer Freund·in für deren Profil
 
     def _crowns(self):
         """Kronen holen: eigene (Summe + je Woche) und die der Freund·innen (für die Listen). Fehler sind harmlos (ältere Server)."""
@@ -625,8 +629,40 @@ class Account:
             except ServerError as x:
                 if x.code == 401:
                     raise
+        try:
+            self._load_dj()
+        except ServerError as x:
+            if x.code == 401:
+                raise
         self._fire()
         return int((self.crowns or {}).get("total") or 0)
+
+    def _load_dj(self):
+        import urllib.parse
+        fr = getattr(self.player, "friends", None)
+        names = [str(f.get("name") or "").lower() for f in (getattr(fr, "friends", None) or []) if f.get("name")]
+        self.dj = self._call("GET", "/v1/dj?names=" + urllib.parse.quote(",".join(names[:100])), token=self.st.get("token"))
+
+    def put_dj(self, body):
+        """Eigenes Set speichern (leere Liste = entfernen); blockiert."""
+        self._call("PUT", "/v1/dj", body, token=self.st.get("token"))
+        self._load_dj()
+        GLib.idle_add(lambda: (self._fire(), False)[1])
+
+    def crowns_of(self, name):
+        import urllib.parse
+        res = self._call("GET", "/v1/crowns?name=" + urllib.parse.quote(name), token=self.st.get("token"))
+        self.crowns_by_name = dict(self.crowns_by_name, **{name: res})
+        return res
+
+    def _usage(self):
+        import usage
+        usage.send(self.player.journal.load(), self._version(),
+                   lambda p: self._call("PUT", "/v1/tele", p, token=self.st.get("token")))
+        return 0
+
+    def delete_usage(self):
+        self._call("DELETE", "/v1/tele", token=self.st.get("token"))
 
     def _version(self):
         try:
@@ -729,7 +765,7 @@ class Account:
             self._fire()
             res = {"settings": "", "jup": 0, "jdown": 0, "cup": 0, "cdown": 0, "error": ""}
             try:
-                for what, fn in (("rename", self._check_rename), ("notices", self._notices), ("identity", self._identity), ("settings", self._settings), ("journal", self._journal), ("devices", self._devices), ("stats", self._stats), ("crowns", self._crowns), ("chats", self._chats), ("chatmeta", self._chatmeta)):
+                for what, fn in (("rename", self._check_rename), ("notices", self._notices), ("identity", self._identity), ("settings", self._settings), ("journal", self._journal), ("devices", self._devices), ("stats", self._stats), ("crowns", self._crowns), ("nutzung", self._usage), ("chats", self._chats), ("chatmeta", self._chatmeta)):
                     try:
                         r = fn()
                         if what == "settings":

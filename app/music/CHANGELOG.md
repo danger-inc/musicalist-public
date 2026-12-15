@@ -2,6 +2,13 @@
 
 <!-- Regeln: nur, was Nutzende in der App sehen oder tun können. Nicht hinein: Server-Seite (Verwaltung, Admin, was der Betreiber tun kann, stille Uploads/Kürzungen), Fehlersuche/Diagnose für den Entwickler, interne Umbauten. -->
 
+## 2.13.0 (2026-12-16)
+- **Warteschlange neu:** oben der laufende Titel, darunter alles selbst Eingereihte, dann der Rest. Mischen und eine neue Auswahl lassen das Eingereihte stehen; Gespieltes ist ausgeblendet (auf Wunsch wieder sichtbar).
+- **Künstlerseite:** alle Titel nach Aufrufen oder chronologisch, mit Aufrufen. Von dort läuft nur diese Künstler·in.
+- **Schnellauswahl** viel näher an YouTube Music.
+- **Hörverlauf:** die letzten 7 Tage mit Wochentags-Kacheln; das Menü (z. B. „zu Playlist“) bleibt offen.
+- **Kronen:** Vitrine im Profil und zwei Wochen-DJs auf der Startseite, die ein Set für alle stellen.
+
 ## 2.12.2 (2026-12-04)
 - **Marmelade ohne App jetzt auch übers Internet:** der QR-Code führt Gäste auf eine Seite im Browser – Namen eintippen, suchen und Lieder wünschen, auch mit mobilen Daten statt nur im selben WLAN.
 

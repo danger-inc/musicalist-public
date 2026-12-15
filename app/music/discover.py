@@ -1,7 +1,7 @@
 """„entdecken“ am PC (schlanke Fassung von Discover.kt am Handy): Radios deiner meistgehörten Titel der letzten Wochen
 zusammengeworfen – was in mehreren vorkommt, passt am besten. Nur Titel, die du noch nie richtig gehört hast; früh
 weggeskippte fliegen raus. Dazu Neuerscheinungen deiner Künstler·innen und ähnliche Künstler·innen (more) und die gemischte
-Schnellauswahl (quick_pool/quick_pick, wie QuickMix.kt). Ergebnisse bleiben 6 h (Datei), „neu“ rechnet neu."""
+Schnellauswahl (quick_order/quick_pick, wie QuickMix.kt). Ergebnisse bleiben 6 h (Datei), „neu“ rechnet neu."""
 import json, os, random, time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -157,35 +157,34 @@ def more(music, rows, force=False, now=None):
     return releases, artists
 
 
-def quick_radios(music, rows):
-    """Radios zweier viel gehörter Titel (blockierend, Netz)."""
-    seeds = seeds_of(rows, n=12)
-
-    def radio(sd):
+def quick_radios(music, quick):
+    """Radios der ersten drei YT-Schnellauswahl-Titel, abwechselnd verzahnt (blockierend, Netz)."""
+    def radio(t):
         try:
-            return music.radio(sd[0])[:20]
+            return music.radio(t["videoId"])[:20]
         except Exception:  # noqa: BLE001
             return []
-    with ThreadPoolExecutor(2) as ex:
-        return [t for lst in ex.map(radio, random.sample(seeds, min(2, len(seeds)))) for t in lst]
+    with ThreadPoolExecutor(3) as ex:
+        lists = list(ex.map(radio, quick[:3]))
+    return [lst[i] for i in range(20) for lst in lists if i < len(lst)]
 
 
-def quick_pool(quick, radios, disc, others, again):
-    """Topf für die Schnellauswahl: {id: (titel, gewicht)} – die Schnellauswahl von YT zählt am meisten."""
-    pool = {}
-    for lst, w in ((quick, 1.0), (radios, 0.8), (disc, 0.7), (others, 0.6), (again, 0.5)):
-        for t in lst:
-            if t.get("videoId") and not engine.is_disliked(t["videoId"]):
-                pool.setdefault(t["videoId"], (t, w))
-    return pool
+def quick_order(quick, radios, fallback):
+    """Reihenfolge der Schnellauswahl wie bei YT Music: erst deren Titel in deren Reihenfolge, dann Radios davon.
+    Nur ohne YT-Schnellauswahl der Ersatz aus anderen Regalen und „entdecken“."""
+    out, seen = [], set()
+    for t in (quick + radios if quick else fallback):
+        v = t.get("videoId")
+        if v and v not in seen and not engine.is_disliked(v):
+            seen.add(v)
+            out.append(t)
+    return out
 
 
-def quick_pick(pool, shown, n=27, rnd=random.random):
-    """n Titel ziehen: gewichteter Zufall, zuletzt gezeigte erst, wenn sonst nicht genug da sind."""
-    order = sorted(pool.values(), key=lambda tw: rnd() ** (1 / tw[1]), reverse=True)
+def quick_pick(order, shown, n=27):
+    """Die nächsten n in der Reihenfolge; zuletzt gezeigte erst, wenn sonst nicht genug da sind."""
     avoid = set(shown)
-    out = [t for t, _w in order if t["videoId"] not in avoid] + [t for t, _w in order if t["videoId"] in avoid]
-    return out[:n]
+    return ([t for t in order if t["videoId"] not in avoid] + [t for t in order if t["videoId"] in avoid])[:n]
 
 
 if __name__ == "__main__":      # Selbsttest: python3 discover.py
@@ -197,6 +196,7 @@ if __name__ == "__main__":      # Selbsttest: python3 discover.py
                {"videoId": "bbbbbbbbbbb", "title": "Zwei", "artist": "Y"}],
               [{"videoId": "ccccccccccc", "title": "Drei", "artist": "Z"}, {"videoId": "ddddddddddd", "title": "Vier", "artist": "Z"}]], rows)
     assert [t["videoId"] for t in r] == ["ccccccccccc", "ddddddddddd"], r
-    pool = {k: ({"videoId": k}, w) for k, w in (("a", 1.0), ("b", 0.5), ("c", 1.0))}
-    assert [t["videoId"] for t in quick_pick(pool, ["a"], 3, lambda: 0.5)] == ["c", "b", "a"]
+    order = quick_order([{"videoId": "a"}, {"videoId": "b"}], [{"videoId": "b"}, {"videoId": "c"}], [{"videoId": "z"}])
+    assert [t["videoId"] for t in order] == ["a", "b", "c"]
+    assert [t["videoId"] for t in quick_pick(order, ["a"], 3)] == ["b", "c", "a"]
     print("ok")

@@ -679,6 +679,18 @@ def logout():
 
 
 # ---------- YouTube Music ----------
+PLAYS_RE = re.compile(r'"text": "([^"]*(?:Wiedergaben|Aufrufe|plays|views))"')
+
+
+def plays_de(s):
+    """„3.7B plays“ → „3,7 Mrd. aufrufe“; deutsche Angaben bleiben, wie sie sind."""
+    m = re.match(r"([\d.,]+)([KMB]?) (?:plays|views)$", s)
+    if not m:
+        return s
+    unit = {"K": " tsd.", "M": " mio.", "B": " mrd."}.get(m.group(2), "")
+    return f"{m.group(1).replace('.', ',')}{unit} aufrufe"
+
+
 class Music:
     """Dünne Hülle um ytmusicapi (alle Aufrufe blockieren – nur aus Threads benutzen)."""
 
@@ -912,6 +924,13 @@ class Music:
         d = self.yt.get_artist(cid)
         songs = d.get("songs") or {}
         tracks = [t for t in map(track, songs.get("results", [])) if t]
+        if songs.get("browseId"):
+            try:
+                plays = self.play_counts(songs["browseId"], pages=1)       # Aufrufe stehen nur in der Playlist, nicht im Regal
+                for t in tracks:
+                    t["plays"] = plays.get(t["videoId"], "")
+            except Exception:  # noqa: BLE001 – ohne Aufrufe bleibt die Seite vollständig
+                pass
 
         def coll(key):
             return [{"id": r.get("browseId"), "title": r.get("title") or "?",
@@ -921,6 +940,69 @@ class Music:
                 "all_songs": songs.get("browseId"), "albums": coll("albums"), "singles": coll("singles"),
                 "related": coll("related"), "radio": d.get("radioId"), "shuffle": d.get("shuffleId"),
                 "channelId": d.get("channelId"), "subscribed": bool(d.get("subscribed"))}
+
+    def play_counts(self, pid, pages=20):
+        """videoId → „1,2 Mrd. Wiedergaben“ aus der Playlist-Antwort (ytmusicapi reicht das Feld nicht durch)."""
+        out, body = {}, {"browseId": pid if pid.startswith("VL") else "VL" + pid}
+        for _ in range(pages):
+            tokens = []
+
+            def walk(o):
+                if isinstance(o, list):
+                    for x in o:
+                        walk(x)
+                elif isinstance(o, dict):
+                    row = o.get("musicResponsiveListItemRenderer")
+                    if row:
+                        vid = (row.get("playlistItemData") or {}).get("videoId")
+                        hit = PLAYS_RE.search(json.dumps(row.get("flexColumns"), ensure_ascii=False))
+                        if vid and hit:
+                            out[vid] = plays_de(hit.group(1))
+                        return
+                    if "continuationCommand" in o:
+                        tokens.append(o["continuationCommand"].get("token"))
+                    for x in o.values():
+                        walk(x)
+            walk(self.yt._send_request("browse", body))
+            if not tokens or not tokens[0]:
+                break
+            body = {"continuation": tokens[0]}
+        return out
+
+    ALL_CACHE = {}
+
+    def artist_all(self, cid):
+        """Alle Titel dieser Künstler:in (nur ihre), nach Aufrufen sortiert wie bei YT Music, mit Jahr und Aufrufen."""
+        hit = self.ALL_CACHE.get(cid)
+        if hit and time.time() - hit[0] < 600:
+            return hit[1]
+        d = self.yt.get_artist(cid)
+        name, songs = d.get("name", ""), d.get("songs") or {}
+        pid = songs.get("browseId")
+        raw = self.yt.get_playlist(pid, limit=None).get("tracks", []) if pid else songs.get("results", [])
+        tracks = [t for t in map(track, raw) if t and (t.get("artistId") in (cid, d.get("channelId"))
+                                                       or name.lower() in (t.get("artist") or "").lower())]
+        years = {}
+        for key in ("albums", "singles"):
+            sec = d.get(key) or {}
+            rows = sec.get("results", [])
+            if sec.get("params"):
+                try:
+                    rows = self.yt.get_artist_albums(sec["browseId"], sec["params"], limit=None)
+                except Exception:  # noqa: BLE001 – dann nur die Jahre der sichtbaren Karten
+                    pass
+            for r in rows:
+                if r.get("year"):
+                    years[r.get("browseId")] = years[(r.get("title") or "").lower()] = str(r["year"])
+        try:
+            plays = self.play_counts(pid) if pid else {}
+        except Exception:  # noqa: BLE001
+            plays = {}
+        for t in tracks:
+            t["year"] = years.get(t.get("albumId")) or years.get((t.get("album") or "").lower()) or ""
+            t["plays"] = plays.get(t["videoId"], "")
+        self.ALL_CACHE[cid] = (time.time(), (name, tracks))
+        return name, tracks
 
     def watch_list(self, pid):
         """Mix/Radio-Playlist (RDEM…) – geht nicht über get_playlist."""
@@ -3182,20 +3264,25 @@ class Player:
         return True
 
     def queue_slot(self, next_=False):
-        """Platz für eingereihte Titel: hinter dem laufenden und den schon eingereihten, aber vor Radio/Autoplay."""
+        """Blöcke: laufender Titel · selbst eingereihte (_q) · alles andere. „als nächstes“ vorne, sonst ans Ende von Block 2."""
         if self.current is None:
             return len(self.queue)
         if next_:
             return self.index + 1
         i = self.index + 1
-        while i < len(self.queue) and (self.queue[i].get("_src") or ("",))[0] not in ("radio", "autoplay"):
+        while i < len(self.queue) and self.queue[i].get("_q"):
             i += 1
         return i
+
+    def queued(self):
+        """Block 2: die selbst eingereihten Titel hinter dem laufenden."""
+        return self.queue[self.index + 1:self.queue_slot()] if self.current is not None else []
 
     def jam_insert(self, t, next_=False):
         """Titel eines Jam-Gasts einreihen (GTK-Thread)."""
         was_empty = self.current is None
         pos = self.queue_slot(next_)
+        t["_q"] = True
         self.queue.insert(pos, t)
         if was_empty:
             self.index = pos
@@ -3218,12 +3305,16 @@ class Player:
                 t["_src"] = src
         # Mischen, während schon ein Titel aus dieser Liste läuft (Album/Playlist als Warteschlange): er spielt einfach weiter,
         # nur was danach kommt wird neu gemischt (kein Neustart des Titels)
+        queued = self.queued() if self._mirror is None else []      # Block 2 bleibt, egal was neu gewählt wird
         if shuffle and self._mirror is None and self.started and self.current:
             cur = self.current.get("videoId")
             if any(t.get("videoId") == cur for t in tracks):
-                rest = drop_dupes([t for t in tracks if t.get("videoId") != cur], [self.current])
+                # schon Gehörtes nicht noch einmal (außer es bliebe nichts übrig)
+                heard = {t.get("videoId") for t in self.queue[:self.index]}
+                pool = [t for t in tracks if t.get("videoId") != cur and t.get("videoId") not in {q.get("videoId") for q in queued}]
+                rest = drop_dupes([t for t in pool if t.get("videoId") not in heard] or pool, [self.current])
                 random.shuffle(rest)
-                self.queue = [self.queue[self.index]] + rest          # wie ein frisch gemischter Start, nur ohne den laufenden Titel neu zu laden
+                self.queue = [self.queue[self.index]] + queued + rest  # wie ein frisch gemischter Start, nur ohne den laufenden Titel neu zu laden
                 self.index = 0
                 self.emit("queue")
                 self.prefetch()
@@ -3235,7 +3326,7 @@ class Player:
             tracks = tracks[:]
             random.shuffle(tracks)
             start = 0
-        self.queue, self.index = tracks, start
+        self.queue, self.index = tracks[:start + 1] + queued + tracks[start + 1:], start
         self.load()                       # erst spielen, dann die Listen neu zeichnen
         self.emit("queue_new")
         self.emit("queue")
@@ -3263,7 +3354,8 @@ class Player:
         if src:
             t["_src"] = src
         if self.current is not None:
-            self.queue.insert(self.queue_slot(next_), t)     # vor Radio/Autoplay, wie „Warteschlange“ bei Spotify
+            pos = self.queue_slot(next_)
+            self.queue.insert(pos, dict(t, _q=True))       # Kopie: die Markierung gehört nur zu diesem Platz
         else:
             self.queue.append(t)
         if self.current is None:
@@ -3316,7 +3408,14 @@ class Player:
                 self.emit("notice:󰀂 die reihenfolge ändert nur der gastgeber (oder ultra)")
             return
         if 0 <= i < len(self.queue) and 0 <= j < len(self.queue):
+            end = self.queue_slot() if self.current is not None else 0       # Ende von Block 2 vor dem Verschieben
             t = self.queue.pop(i)
+            # in Block 2 gezogen → eingereiht, herausgezogen → normal
+            if i != self.index:
+                if self.index < j < end or (j == self.index + 1 and i > self.index):
+                    t = dict(t, _q=True)
+                elif "_q" in t:
+                    t = {k: v for k, v in t.items() if k != "_q"}
             self.queue.insert(j, t)
             if self.index == i:
                 self.index = j
@@ -3337,10 +3436,11 @@ class Player:
     def shuffle_queue(self):
         if self._guest_no():
             return
-        if len(self.queue) > self.index + 2:
-            rest = self.queue[self.index + 1:]
+        first = self.queue_slot() if self.current is not None else 0       # Block 2 bleibt liegen
+        if len(self.queue) > first + 1:
+            rest = self.queue[first:]
             random.shuffle(rest)
-            self.queue[self.index + 1:] = rest
+            self.queue[first:] = rest
             self.emit("queue")
 
     def jump(self, i):
@@ -3353,6 +3453,13 @@ class Player:
             return
         if 0 <= i < len(self.queue):
             self._why = "wechsel"
+            if i > self.index >= 0:                       # eingereihte Titel, die übersprungen würden, wandern mit
+                keep = [t for t in self.queue[self.index + 1:i] if t.get("_q")]
+                if keep:
+                    ids = {id(t) for t in keep}
+                    self.queue = [t for t in self.queue if id(t) not in ids]
+                    i -= len(keep)
+                    self.queue[i + 1:i + 1] = keep
             self.index = i
             self.load()
 
@@ -3527,6 +3634,7 @@ class Player:
         self.pos = max(0, sec if not relative else self.pos + sec)
         self.mpris.seeked()
 
+    _wait = 0
     _silent = False     # Gastgeber einer Marmelade: ein gekoppeltes Gerät spielt, dieser Rechner bleibt stumm
 
     def set_silent(self, on):
@@ -3610,7 +3718,10 @@ class Player:
 
     def _refills(self):
         """Wird nachgefüllt? Mit autoplay immer, sonst nur ein gestartetes Radio (wie am Handy)."""
-        return self.autoplay or (self.current is not None and (self.current.get("_src") or ("",))[0] in ("radio", "autoplay"))
+        kind = (self.current.get("_src") or ("",))[0] if self.current is not None else ""
+        if kind == "künstler":          # von der Künstlerseite: nur diese Künstler:in, nichts anhängen
+            return False
+        return self.autoplay or kind in ("radio", "autoplay")
 
     def tune_queue(self, skipped=None):
         """Nach einem Überspringen live nachjustieren: Radio-/Autoplay-Titel hinter dem laufenden, die jetzt unerwünscht sind,
@@ -3755,12 +3866,14 @@ class Player:
         t = self.current
         if not t:
             return
+        t.pop("_q", None)          # läuft jetzt → nicht mehr „eingereiht“
         if not t.get("liked") and not os.path.exists(BROWSER_JSON) and is_local_liked(t.get("videoId")):
             t["liked"] = True
         self._xf_cancel()
         self.gen += 1
         gen = self.gen
         self.loading, self.started = True, True
+        self._wait = time.monotonic() if self._why != "ende" else 0      # Wartezeit „antippen → Ton“ (Nutzungsdaten)
         self.pos, self.dur = resume, t.get("duration") or 0
         self.stream_info = None
         failed, self._retry_kind = self._retry_kind, None
@@ -3850,6 +3963,11 @@ class Player:
         if ev == "property-change":
             name, val = msg.get("name"), msg.get("data")
             if name == "time-pos" and val is not None:
+                if self._wait and val > 0:
+                    if not self.loading and time.monotonic() - self._wait < 60:
+                        import usage
+                        usage.latency(time.monotonic() - self._wait)
+                        self._wait = 0
                 self.pos = val
                 self.journal.tick(val, not self.paused and not self.loading)
                 h = getattr(self, "_hist", None)

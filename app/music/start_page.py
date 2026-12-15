@@ -2,6 +2,7 @@
 Oben Stimmungs-Chips (filtern die ganze Seite), darunter die Schnellauswahl als Raster zum Durchblättern (‹ › oder seitlich
 wischen/scrollen), dann Regale zum seitlichen Blättern wie in der Handy-App: eigene (zuletzt gehört, entdecken, Freund·innen,
 Neuerscheinungen, ähnliche Künstler·innen) und danach die von YT Music."""
+import crowns
 import json, os, time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -125,7 +126,7 @@ class StartMixin:
         self.st_stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.SLIDE_LEFT_RIGHT, transition_duration=180, hhomogeneous=True,
                                   vhomogeneous=True, halign=Gtk.Align.START)
         self.st_side, self.st_cells, self.st_cols = TILE, [], 3
-        self.st_pool = {}                  # Topf der Schnellauswahl (discover.quick_pool)
+        self.st_pool = []                  # Reihenfolge der Schnellauswahl (discover.quick_order)
         # Touchpad/Maus: seitlich scrollen = blättern; senkrecht geht an die Seite weiter (Raster blockiert das Scrollen nicht)
         self._st_dx = 0.0
         scroll = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.BOTH_AXES)
@@ -137,6 +138,13 @@ class StartMixin:
         self.st_stack.add_controller(swipe)
         self.st_quick.body.append(self.st_stack)
         page.append(self.st_quick)
+        self.st_djs = vbox(spacing=6)
+        self.st_djs.set_visible(False)
+        page.append(self.st_djs)
+        ac = getattr(self.p, "account", None)
+        if ac is not None:
+            ac.listeners.append(lambda: GLib.idle_add(lambda: (crowns.dj_cards(self, self.st_djs), False)[1]))
+            crowns.dj_cards(self, self.st_djs)
         self.st_shelves = vbox(spacing=10)
         page.append(self.st_shelves)
         self.st_grid_tracks, self.st_pages = [], 0
@@ -162,7 +170,8 @@ class StartMixin:
         gen, sel = self.st_gen, self.st_sel
         self.st_info.set_label("lädt …")
         music, journal, fr = self.p.music, self.p.journal, getattr(self, "fr", None)
-        shown = list(engine.setting("quick_shown") or [])
+        # beim Laden die Reihenfolge von YT Music von vorn; „neu“ blättert darin weiter (st_renew)
+        shown = list(engine.setting("quick_shown") or []) if force else []
         cache = self.st_moods.get(sel[0]) if sel else self.st_home
 
         def work():
@@ -191,11 +200,12 @@ class StartMixin:
                         yt.append((sh.get("title") or "", items))
                 quick = next((s for s in yt if any(w in s[0].lower() for w in ("schnell", "quick"))), None)
                 grid = [x[1] for s in ([quick] if quick else yt) for x in s[1] if x[0] == "song"]
-                own, disc, again, radios = f_own.result() if f_own else ([], [], [], [])
-            pool = {}
-            if sel is None and grid:             # wie am Handy: YT-Schnellauswahl mit eigenem Radio/Entdecken gemischt, jedes Mal anders
-                others = [x[1] for s in yt if s is not quick for x in s[1] if x[0] == "song"]
-                pool = discover.quick_pool([x[1] for x in quick[1] if x[0] == "song"] if quick else [], radios, disc, others, again)
+                own, disc, again = f_own.result() if f_own else ([], [], [])
+            pool = []
+            if sel is None:                      # wie am Handy: YT-Schnellauswahl in YT-Reihenfolge, dahinter Radios davon
+                picks = [x[1] for x in quick[1] if x[0] == "song"] if quick else []
+                others = [x[1] for s in yt for x in s[1] if x[0] == "song"]
+                pool = discover.quick_order(picks, discover.quick_radios(music, picks), others + disc + again)
                 grid = discover.quick_pick(pool, shown, GRID)
             if len(grid) < 9:
                 # Stimmungsseiten (und YT ohne Anmeldung) liefern oft nur Playlists → Raster aus der ersten Playlist füllen
@@ -211,7 +221,7 @@ class StartMixin:
             return shelves, chips, grid, own, rest, pool
 
         def own_work(rows, ex):
-            """Eigene Regale + Zutaten der Schnellauswahl → (regale, entdecken, wiederentdecken, radios)."""
+            """Eigene Regale + Ersatz für die Schnellauswahl → (regale, entdecken, wiederentdecken)."""
             import discover
 
             def safe(f, dflt):
@@ -222,10 +232,9 @@ class StartMixin:
             rec, again = recent_tracks(rows), again_tracks(rows)
             live, mix = self._st_live(fr), (fr.weekly_mix() if fr is not None else [])
             f_disc, f_more = ex.submit(discover.fresh, music, rows), ex.submit(discover.more, music, rows)
-            f_rad = ex.submit(discover.quick_radios, music, rows)
             engine.fix_covers(music, rec + again[:15] + live + mix[:SHELF])
             disc, (releases, artists) = safe(f_disc, []), safe(f_more, ([], []))
-            return own_home(rec, disc, again, mix, live, releases, artists), disc, again, safe(f_rad, [])
+            return own_home(rec, disc, again, mix, live, releases, artists), disc, again
 
         def done(res):
             if gen != self.st_gen:
@@ -259,7 +268,7 @@ class StartMixin:
     def st_renew(self):
         """„neu“: sofort eine frische Auswahl aus dem Topf; nur wenn der zu klein ist (oder eine Stimmung gewählt ist), neu laden."""
         shown = list(engine.setting("quick_shown") or [])
-        if self.st_sel is not None or len(set(self.st_pool) - set(shown)) < GRID:
+        if self.st_sel is not None or len({t["videoId"] for t in self.st_pool} - set(shown)) < GRID:
             self.st_load(force=True)
             return
         import discover

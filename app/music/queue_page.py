@@ -433,14 +433,17 @@ class QueueMixin:
     def queue_range(self):
         """(von, bis) der angezeigten Zeilen: ab kurz vor dem laufenden Titel, QUEUE_WINDOW Stück (wachsend)."""
         n, cur = len(self.p.queue), max(0, self.p.index)
-        lo = 0 if self.queue_all_past else max(0, cur - 5)
+        lo = 0 if self.queue_all_past else cur        # laufender Titel oben, Gespieltes erst auf Wunsch
         hi = min(n, max(lo + self.queue_limit, cur + 20))
         return lo, hi
 
     def update_queue(self):
         q = self.p.queue
-        total = sum(t["duration"] or 0 for t in q)
-        self.queue_panel.set_title(f"warteschlange <span alpha='60%'>{len(q)} titel · {fmt(total)}</span>",
+        rest = q[max(0, self.p.index + 1):]
+        total = sum(t["duration"] or 0 for t in rest)
+        mine = len(self.p.queued())
+        von_dir = f" · {mine} von dir" if mine else ""
+        self.queue_panel.set_title(f"warteschlange <span alpha='60%'>{len(rest)} folgen{von_dir} · {fmt(total)}</span>",
                                    markup=True)
         self.queue_empty.set_visible(not q)
 
@@ -460,6 +463,8 @@ class QueueMixin:
             row.mark.set_label("▶" if playing else f"{i + 1}")
             (row.add_css_class if playing else row.remove_css_class)("playing")
             (row.add_css_class if i < self.p.index else row.remove_css_class)("past")
+            queued = i > self.p.index and t.get("_q")
+            (row.add_css_class if queued else row.remove_css_class)("queued")
         lo, hi = self.queue_range()
         tui.sync_rows(self.queue_box, list(enumerate(q))[lo:hi], lambda it: id(it[1]), make, update)
         self.queue_more_top.set_visible(lo > 0)

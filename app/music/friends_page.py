@@ -1,4 +1,5 @@
 """Freunde-Seite (unter Bibliothek): eigener Code, Freund hinzufügen, was sie hören / empfehlen."""
+import crowns
 import os
 import time
 
@@ -972,6 +973,7 @@ class FriendsMixin:
         box = self.fr_body
         box.append(hbox(tui.Button("‹ chat", lambda: self._fr_goto(("chat", x["secret"]))), label("", hexpand=True), spacing=8))
         box.append(self._friend_card(x))
+        self._friend_vitrine(x, box)
         # alle Musikempfehlungen zwischen uns beiden, aus dem Chat
         msgs = self.fr.messages(x["secret"])
         for title, mine in (("󰋑 von dir empfohlen", True), ("󰋑 hat dir empfohlen", False)):
@@ -1008,8 +1010,8 @@ class FriendsMixin:
             box.append(label("teilen ist aus – so siehst nur du dein profil, freunde sehen nichts.", "dim", wrap=True))
         elif inc:
             box.append(label("incognito an – freunde sehen nur, dass du incognito bist.", "dim", wrap=True))
-        box.append(self._friend_card(me, me=True))
         box.append(self._crown_box())
+        box.append(self._friend_card(me, me=True))
         box.append(self._me_settings())
 
     def _crown_tag(self, name, me=False):
@@ -1021,27 +1023,27 @@ class FriendsMixin:
         return f"  󰆥 {n}" if n else ""
 
     def _crown_box(self):
-        """Kronen: jede Woche eine je Rubrik der Top-Liste, in der man vorn liegt (der Server wertet am Wochenanfang aus)."""
-        sb = vbox(spacing=3)
-        sb.set_margin_top(10)
+        """Eigene Vitrine (crowns.py)."""
         ac = getattr(self.p, "account", None)
-        cr = getattr(ac, "crowns", None) if ac is not None else None
-        sb.append(label(f"󰆥 kronen · {int((cr or {}).get('total') or 0)}", "accent"))
-        if ac is None or not ac.on:
-            sb.append(label("kronen gibt es mit konto (einstellungen → konto).", "dim", wrap=True))
-            return sb
-        if cr is None:
-            sb.append(label("wird geladen …", "dim"))
-            return sb
-        sb.append(label("pro woche eine krone in jeder rubrik der top-liste, in der du vorn liegst. ausgewertet wird montags für die woche davor – "
-                        "gleichstand: beide bekommen sie. was man damit kaufen kann, kommt später.", "dim", wrap=True))
-        weeks = cr.get("weeks") or []
-        if not weeks:
-            sb.append(label("noch keine – hör diese woche viel und teile dein profil, dann klappt es vielleicht." if cr.get("last_period") else
-                            "noch keine auswertung gelaufen.", "dim", wrap=True))
-        for w in weeks[:12]:
-            sb.append(hbox(label(w["period"], "dim"), label("󰆥 " + " · ".join(w.get("names") or []), hexpand=True, wrap=True, xalign=0), spacing=8))
-        return sb
+        return crowns.vitrine(ac, getattr(ac, "crowns", None))
+
+    def _friend_vitrine(self, x, box):
+        """Vitrine im Profil einer Freund·in – nur, wenn sie Kronen hat."""
+        ac = getattr(self.p, "account", None)
+        name = str(x.get("name") or "").lower()
+        if ac is None or not ac.on or not (ac.friend_crowns or {}).get(name):
+            return
+        slot = vbox()
+        box.append(slot)
+
+        def show(res):
+            if not isinstance(res, Exception):
+                tui.clear(slot)
+                slot.append(crowns.vitrine(ac, res, x["name"]))
+        if name in ac.crowns_by_name:
+            show(ac.crowns_by_name[name])
+        else:
+            tui.background(ac.crowns_of, name, done=show)
 
     def _me_settings(self):
         f = self.fr

@@ -47,7 +47,20 @@ button.hv-item.now .hv-title, button.hv-item.now .hv-time { color: @primary; }
 .hv-acts button.mini { padding: 0 4px; }
 .hv-foot { color: alpha(@foreground, 0.38); font-size: 10px; margin: 4px 4px 0 4px; }
 .hv-edge { background: none; }
+.hv-week { margin: 0 2px 4px 2px; }
+button.hv-daybtn { background: none; border: 1px solid transparent; box-shadow: none; border-radius: 6px; padding: 3px 0; min-width: 0; min-height: 0; color: @foreground; }
+button.hv-daybtn:hover { border-color: alpha(@primary, 0.55); }
+button.hv-daybtn.sel { background-color: alpha(@primary, 0.18); border-color: @primary; }
+.hv-bar { background-color: alpha(@primary, 0.7); border-radius: 2px 2px 0 0; }
+.hv-wd { font-size: 10px; color: @secondary; }
+.hv-wn { font-size: 10px; color: alpha(@foreground, 0.5); }
 """
+
+
+def week(items, today=None):
+    """Nur die letzten 7 Tage (angezeigt wird nur das, gespeichert bleibt alles)."""
+    first = (today or datetime.date.today()) - datetime.timedelta(days=6)
+    return [x for x in items if datetime.date.fromtimestamp(x.get("at", 0)) >= first]
 
 
 def day_name(ts):
@@ -125,6 +138,7 @@ class HistoryDrawer:
         self.narrow = False
         self.enabled = True          # Einstellung „hörverlauf führen“ – aus: keine Kante, keine Leiste
         self._close_id = None
+        self.day = None              # gewählter Wochentag (None = alle 7 Tage)
         self.widget = Gtk.Box(vexpand=True, hexpand=True)
         self.pin_rev = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_RIGHT, transition_duration=160,
                                     reveal_child=False, hexpand=False)   # sonst erbt sie hexpand vom Inhalt
@@ -181,7 +195,11 @@ class HistoryDrawer:
         pin.connect("clicked", lambda *_: self.pin(not self.is_pinned()))
         head.append(pin)
         panel.append(head)
+        days = Gtk.Box(spacing=2, homogeneous=True)
+        days.add_css_class("hv-week")
+        panel.append(days)
         lst = vbox(spacing=0)
+        lst.days = days
         sc = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, vexpand=True, child=lst)
         panel.append(sc)
         foot = hbox(label("klick spielt · h öffnet/schließt", "hv-foot", hexpand=True, ellipsize=True), spacing=4)
@@ -232,7 +250,12 @@ class HistoryDrawer:
         self._cancel_close()
         self._close_id = GLib.timeout_add(260, self._close_now)
 
+    def _menu_open(self):
+        return getattr(getattr(self.win, "songs", None), "open_pop", None) is not None
+
     def _close_now(self):
+        if self._menu_open():          # Kontextmenü (z. B. „zu playlist“) offen: nicht unter ihm wegziehen
+            return True
         self._close_id = None
         self.close()
         return False
@@ -286,16 +309,24 @@ class HistoryDrawer:
         self._on_player("history")
 
     def _fill(self, lst):
-        tui.clear(lst)
-        items = self.p.history.items[:ROWS]
-        n = len(self.p.history.items)
-        lst.count.set_label(f"{n} titel" if n else "")
-        if not items:
-            lst.append(label("noch nichts gehört – titel landen\nhier nach 5 s wiedergabe.", "hv-foot",
-                             xalign=0, wrap=True))
+        if self._menu_open():
             return
+        tui.clear(lst)
+        all_week = week(self.p.history.items)
+        n = len(all_week)
+        lst.count.set_label(f"{n} titel · 7 tage" if n else "")
+        if not all_week:
+            lst.append(label("in den letzten 7 tagen nichts gehört –\ntitel landen hier nach 5 s wiedergabe.", "hv-foot",
+                             xalign=0, wrap=True))
+            self._fill_week(lst, all_week)
+            return
+        self._fill_week(lst, all_week)
+        day_sel = self.day
+        items = [x for x in all_week if datetime.date.fromtimestamp(x.get("at", 0)) == day_sel] if day_sel else all_week[:ROWS]
+        if not items:
+            self.day, items = None, all_week[:ROWS]
         cur = self.p.current
-        playing = bool(cur and self.p.started and not self.p.paused and items[0]["videoId"] == cur.get("videoId"))
+        playing = bool(cur and self.p.started and not self.p.paused and all_week[0]["videoId"] == cur.get("videoId"))
         day = None
         first = True
         for i, it in enumerate(items):
@@ -308,8 +339,39 @@ class HistoryDrawer:
                 lst.append(head)
             nxt = items[i + 1] if i + 1 < len(items) else None
             last = nxt is None or day_name(nxt.get("at", 0)) != dn
-            lst.append(self._row(it, first=first, last=last, now=(i == 0 and playing)))
+            lst.append(self._row(it, first=first, last=last, now=(it is all_week[0] and playing)))
             first = False
+
+    def _fill_week(self, lst, items):
+        """Sieben Tage als Kacheln: Balken + Anzahl; Klick zeigt nur diesen Tag, nochmal Klick wieder alle."""
+        tui.clear(lst.days)
+        today = datetime.date.today()
+        dates = [today - datetime.timedelta(days=k) for k in range(6, -1, -1)]
+        counts = {d: 0 for d in dates}
+        for x in items:
+            d = datetime.date.fromtimestamp(x.get("at", 0))
+            if d in counts:
+                counts[d] += 1
+        top = max(counts.values()) or 1
+        for d in dates:
+            bar = Gtk.Box(halign=Gtk.Align.CENTER, valign=Gtk.Align.END, width_request=12,
+                          height_request=max(2, round(18 * counts[d] / top)))
+            bar.add_css_class("hv-bar")
+            slot = vbox(spacing=0, height_request=18)
+            bar.set_vexpand(True)
+            slot.append(bar)
+            cell = vbox(slot, label(("mo", "di", "mi", "do", "fr", "sa", "so")[d.weekday()], "hv-wd"),
+                        label(str(counts[d]), "hv-wn"), spacing=1)
+            b = Gtk.Button(child=cell, focus_on_click=False, sensitive=counts[d] > 0, tooltip_text=f"{d.day}.{d.month}.")
+            b.add_css_class("hv-daybtn")
+            if d == self.day:
+                b.add_css_class("sel")
+            b.connect("clicked", lambda _b, d=d: self._pick_day(d))
+            lst.days.append(b)
+
+    def _pick_day(self, d):
+        self.day = None if self.day == d else d
+        GLib.idle_add(lambda: (self._on_player("history"), False)[1])      # erst nach dem Klick neu bauen
 
     def _row(self, it, first, last, now):
         t = {k: it.get(k) for k in ("videoId", "title", "artist", "album", "duration", "thumb")}

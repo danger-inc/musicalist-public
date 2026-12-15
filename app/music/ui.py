@@ -6,7 +6,7 @@ import json, math, os, re, socket, subprocess, threading, time
 import gi
 gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Graphene", "1.0")
-from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Graphene, Gtk, Pango, PangoCairo
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Graphene, Gtk, Pango, PangoCairo, GObject
 try:   # nur für die Vorschau-Karte; ohne gtk4-layer-shell (oder unter GNOME/X11) läuft der Player trotzdem
     gi.require_version("Gtk4LayerShell", "1.0")
     from gi.repository import Gtk4LayerShell as Layer
@@ -23,7 +23,9 @@ import songmenu
 import sources
 import swipe
 import tv
+import crowns
 import verlauf
+import usage
 import visuals
 from rows import track_row, coll_row, artist_link
 from widgets import (Layer, Cover, DotCover, big_thumb, fetch_pixbuf, dither, braille, halftone, placeholder,
@@ -94,6 +96,7 @@ button.artlink:disabled label { color: alpha(@foreground, 0.5); }
 label.np-artist.link:hover { text-decoration: underline; }
 .row.playing > button.rowhead { background-color: alpha(@primary, 0.16); }
 .row.playing .trk-title { color: @primary; }
+.row.queued > button.rowhead { background-color: alpha(@primary, 0.07); box-shadow: inset 3px 0 0 @primary; }
 .row.dropat { box-shadow: inset 0 2px 0 @primary; }
 .row.dropat-end { box-shadow: inset 0 -2px 0 @primary; }
 .row.dragging { opacity: 0.4; }
@@ -157,7 +160,7 @@ popover.kpop .kp-grid label { font-size: 12px; }
 .rastered .opts button { padding: 6px 12px; }
 .rastered .opts button label { font-size: 14px; }
 popover.kpop .kp-grid .k { color: @primary; }
-""" + sources.CSS + visuals.CSS + verlauf.CSS + songmenu.CSS
+""" + sources.CSS + visuals.CSS + verlauf.CSS + songmenu.CSS + crowns.CSS
 
 
 
@@ -436,6 +439,22 @@ class Spectrum(Gtk.DrawingArea):
 
 
 # ---------- Hauptfenster ----------
+def _count_click(button, *_):
+    """Jeder Klick in musicalist (nur gezählt, wenn Nutzungsdaten an sind)."""
+    if usage.on():
+        texts, todo = [], [button]
+        while todo:
+            w = todo.pop()
+            if isinstance(w, Gtk.Label):
+                texts.append(w.get_label())
+            child = w.get_first_child()
+            while child is not None:
+                todo.append(child)
+                child = child.get_next_sibling()
+        usage.tap(" ".join(reversed(texts)))
+    return True          # Haken bleibt bestehen
+
+
 class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsMixin, AnpassenMixin, LyricsMixin, SoundMixin, StatsMixin,
                   StartMixin, tui.TuiWindow):
     APP_ID = "de.invincible.Music"
@@ -452,6 +471,7 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
                          size=(900, 700), icons_only=True, hints=())
         self.p, self.cava, self.srcs = player, cava, srcs
         self.songs = songmenu.SongMenus(self)
+        GObject.add_emission_hook(Gtk.Button, "clicked", _count_click)
         rows.set_hooks(self.open_artist, player.offline.has)
         css = Gtk.CssProvider()
         css.load_from_string(CSS)
@@ -852,7 +872,8 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         return self.TAB_SUP.get(loc[1], "") + names.get(loc[1], loc[1])
 
     SRC_KIND = {"album": "album", "artist": "künstler", "history": "verlauf", "podcast": "podcast",
-                "subs": "künstler", "new": "album", "local": "lokal", "liked": "liked"}
+                "subs": "künstler", "new": "album", "local": "lokal", "liked": "liked",
+                "artist_songs": "künstler"}
 
     def play_ctx(self):
         """Woher ein Titel gerade gestartet wird (für das Hörprotokoll): (art, name)."""
@@ -1046,6 +1067,8 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         self.update_tab_labels()
 
     def say(self, text, error=False, seconds=6):
+        if error:
+            usage.error("fehlermeldung")
         tui.TuiWindow.say(self, text, error, seconds)
         if getattr(self, "tv_on", False):
             self.tv.toast(text, error, seconds)
@@ -1057,6 +1080,7 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         return "now"
 
     def show_tab(self, tid):
+        usage.page(tid)
         if getattr(self, "tv_on", False):
             self.tv_mode(False)
         if tid == "now" and self.two:          # steht rechts ohnehin
@@ -1639,6 +1663,7 @@ class MusicWindow(SettingsMixin, QueueMixin, SearchMixin, LibraryMixin, FriendsM
         if isinstance(focus, (Gtk.Text, Gtk.Entry, Gtk.TextView)) or state & (Gdk.ModifierType.CONTROL_MASK |
                                                                  Gdk.ModifierType.ALT_MASK):
             return False
+        usage.shortcut(Gdk.keyval_name(kv) or "?")          # nur Kürzel, nie Getipptes (oben ausgeschlossen)
         if self.current_tab() == "stats" and self.an_key(kv):
             return True
         if kv == Gdk.KEY_space:

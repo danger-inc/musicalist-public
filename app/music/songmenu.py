@@ -171,8 +171,16 @@ class SongMenus:
             r = Gdk.Rectangle()
             r.x, r.y, r.width, r.height = int(x), int(y), 1, 1
             pop.set_pointing_to(r)
-        pop.connect("closed", lambda p: GLib.idle_add(lambda: (p.unparent(), False)[1]))
+        self.open_pop = pop
+        pop.connect("closed", self._pop_closed)
         return pop
+
+    open_pop = None          # offenes Menü: die Verlauf-Leiste darf dann weder zugehen noch ihre Zeilen neu bauen
+
+    def _pop_closed(self, pop):
+        if self.open_pop is pop:
+            self.open_pop = None
+        GLib.idle_add(lambda: (pop.unparent(), False)[1])
 
     @staticmethod
     def _rub(box, text=""):
