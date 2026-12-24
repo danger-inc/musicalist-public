@@ -2,6 +2,11 @@
 
 <!-- Regeln: nur, was Nutzende in der App sehen oder tun können. Nicht hinein: Server-Seite (Verwaltung, Admin, was der Betreiber tun kann, stille Uploads/Kürzungen), Fehlersuche/Diagnose für den Entwickler, interne Umbauten. -->
 
+## 2.14.0 (2026-12-24)
+- **Deine All-time-Favoriten** kommen im Radio und bei Autoplay ab und zu wieder: oft gehörte Titel, die seit mindestens einer Woche nicht liefen, am liebsten passend zum laufenden Radio.
+- **Entdecken** startet nicht mehr nur bei den letzten Wochen, sondern auch bei wechselnden alten Favoriten – mehr Abwechslung, höchstens drei Titel je Künstler·in.
+- Ganz Gehörtes zählt mehr als kurz Angespieltes; was in den letzten zwei Tagen lief, rückt im Radio nach hinten.
+
 ## 2.13.0 (2026-12-16)
 - **Warteschlange neu:** oben der laufende Titel, darunter alles selbst Eingereihte, dann der Rest. Mischen und eine neue Auswahl lassen das Eingereihte stehen; Gespieltes ist ausgeblendet (auf Wunsch wieder sichtbar).
 - **Künstlerseite:** alle Titel nach Aufrufen oder chronologisch, mit Aufrufen. Von dort läuft nur diese Künstler·in.

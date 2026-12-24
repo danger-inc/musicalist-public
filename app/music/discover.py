@@ -6,6 +6,7 @@ import json, os, random, time
 from concurrent.futures import ThreadPoolExecutor
 
 import engine
+import taste
 
 FILE = os.path.join(engine.DATA, "entdecken.json")
 TTL = 6 * 3600
@@ -27,10 +28,10 @@ def seeds_of(rows, now=None, n=6):
     now = now or time.time()
     score, info = {}, {}
     for e in rows:
-        vid, p, d = e.get("id") or "", e.get("p") or 0, e.get("d") or 0
-        if len(vid) != 11 or not (e.get("alt") == 1 or p >= 30 or (d and p >= d / 2)):
+        vid, w = e.get("id") or "", taste.heard(e)
+        if len(vid) != 11 or not w:
             continue
-        score[vid] = score.get(vid, 0) + 0.5 ** ((now - (e.get("at") or now)) / 86400 / 14)
+        score[vid] = score.get(vid, 0) + w * 0.5 ** ((now - (e.get("at") or now)) / 86400 / 14)
         info[vid] = (vid, e.get("t") or "", e.get("a") or "")
     per, out = {}, []
     for vid in sorted(score, key=score.get, reverse=True):
@@ -42,6 +43,15 @@ def seeds_of(rows, now=None, n=6):
             out.append(info[vid])
         if len(out) >= n:
             break
+    # dazu 3 wechselnde All-time-Favoriten statt der letzten 2 aktuellen: breiter, sonst dreht sich alles um die letzten Wochen
+    old = [t for t in taste.favorites(rows, now) if not engine.is_disliked(t["videoId"])][:30]
+    if old:
+        out = out[:n - 2]
+        used = {s[2].lower() for s in out}
+        for t in random.sample(old, len(old)):
+            if len(out) < n + 1 and t["artist"].lower() not in used:
+                used.add(t["artist"].lower())
+                out.append((t["videoId"], t["title"], t["artist"]))
     return out
 
 
@@ -68,9 +78,11 @@ def rank(radios, rows, n=40):
                 w *= 0.85                                # neue Künstler·innen etwas nach vorn
             old = votes.get(vid)
             votes[vid] = (t, (old[1] + w + 0.6) if old else w)
-    seen, out = set(), []
+    seen, out, per = set(), [], {}
     for t, _v in sorted(votes.values(), key=lambda x: x[1], reverse=True):
-        if _norm(t) not in seen:
+        a = _artist(t)
+        if _norm(t) not in seen and per.get(a, 0) < 3:          # höchstens 3 je Künstler·in
+            per[a] = per.get(a, 0) + 1
             seen.add(_norm(t))
             out.append(t)
     return out[:n]

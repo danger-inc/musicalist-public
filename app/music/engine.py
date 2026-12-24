@@ -3699,7 +3699,7 @@ class Player:
 
     def _radio_take(self, have):
         tt = self.taste_now()
-        return self.radio_pool.take(taste.BATCH, have, lambda x: not is_disliked(x.get("videoId")) and tt.score(x) is not None, drop_dupes)
+        return self.radio_pool.take(taste.BATCH, have, lambda x: not is_disliked(x.get("videoId")) and tt.score(x) is not None, drop_dupes, tt.favs)
 
     _taste, _taste_at = None, 0.0
 
