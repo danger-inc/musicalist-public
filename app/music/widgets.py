@@ -13,7 +13,6 @@ except (ImportError, ValueError):
     Layer = None
 
 import tui
-from tui import label, hbox, vbox, esc
 import engine
 import pixelart
 
@@ -34,7 +33,7 @@ def fetch_pixbuf(url):
     loader.write(data)
     loader.close()
     pb = loader.get_pixbuf()
-    if len(_thumbs) > 60:
+    if len(_thumbs) > 150:
         _thumbs.pop(next(iter(_thumbs)))        # ältesten Eintrag verwerfen (nicht alles auf einmal)
     _thumbs[url] = pb
     return pb
@@ -265,14 +264,6 @@ class Cover(Gtk.Box):
         self.pic.set_visible(photo or drawn)
         self.lbl.set_visible(not (photo or drawn))
 
-    def set_size(self, cols, rows):
-        if (cols, rows) == (self.cols, self.rows):
-            return
-        self.cols, self.rows = cols, rows
-        self._size_pic()
-        url, self.url = self.url, None
-        self.show(url)  # neu rastern (Bild kommt aus dem Zwischenspeicher)
-
     def show(self, url):
         if url == self.url:
             return
@@ -309,13 +300,6 @@ class DotCover(Gtk.DrawingArea):
         self.set_content_width(size)
         self.set_draw_func(self._draw)
         self.connect("resize", self._resized)
-
-    def set_insets(self, top, bottom):
-        self.top, self.bottom = top, bottom
-        h = self.get_height()
-        if h > 0:
-            self._resized(None, self.get_width(), h)
-        self.queue_draw()
 
     def _resized(self, _a, w, h):
         side = round(h - self.top - self.bottom)

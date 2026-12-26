@@ -154,6 +154,25 @@ def pick_state(per):
     return max(items, key=lambda x: x[1])
 
 
+PIC_BYTES = 2100            # mehr passt verschlüsselt nicht in eine Nachricht (4 kB)
+
+
+def pic_encode(path):
+    """Bilddatei → quadratisches Profilbild (96 px, JPEG) als base64."""
+    from gi.repository import GdkPixbuf
+    pb = GdkPixbuf.Pixbuf.new_from_file(path).apply_embedded_orientation()
+    n = min(pb.get_width(), pb.get_height())
+    pb = pb.new_subpixbuf((pb.get_width() - n) // 2, (pb.get_height() - n) // 2, n, n)
+    flat = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 96, 96)      # ohne Alphakanal: mit speichert gdk-pixbuf das JPEG grau
+    flat.fill(0x808080ff)
+    pb.scale_simple(96, 96, GdkPixbuf.InterpType.HYPER).composite(flat, 0, 0, 96, 96, 0, 0, 1, 1, GdkPixbuf.InterpType.NEAREST, 255)
+    for q in range(90, 5, -5):
+        ok, data = flat.save_to_bufferv("jpeg", ["quality"], [str(q)])
+        if ok and len(data) <= PIC_BYTES:
+            return base64.b64encode(data).decode()
+    raise ValueError("das bild lässt sich nicht klein genug speichern")
+
+
 def fid(sec):
     """Kennung des Absenders (aus seinem Code, verrät ihn nicht): damit ordnet der Empfänger Nachrichten dem Freund zu."""
     return hashlib.sha256(f"musicalist-friend-id|{sec}".encode()).hexdigest()[:12]
@@ -525,6 +544,7 @@ class Friends:
             try:
                 if self.share and self._playing and time.time() - self._last_pub > 240:
                     self._touch(0)
+                self._send_pic()
                 if self.named and time.time() - getattr(self, "_claim_at", 0) > 6 * 3600:
                     self._claim()
                 if self.recaps is not None:
@@ -713,6 +733,36 @@ class Friends:
                     engine.log(f"freunde: senden {e!r}")
         threading.Thread(target=run, daemon=True).start()
 
+    # ----- Profilbild: eigene Nachricht {"k":"pic","d":base64}; ältere Versionen und die Handy-App überlesen sie -----
+    @property
+    def pic(self):
+        return engine.setting("avatar") or ""
+
+    def set_pic(self, data):
+        engine.set_setting("avatar", data)
+        self._send_pic()
+        for fn in list(self.listeners):
+            fn()
+        a = getattr(self.p, "account", None)
+        if a is not None:
+            a.push_soon()
+
+    def _send_pic(self):
+        """Nach einer Änderung und alle 10 h (der Relay vergisst Nachrichten nach 12 h; Freund·innen merken sich das Bild)."""
+        sig = [hashlib.sha256(self.pic.encode()).hexdigest()[:12], time.time()]
+        was = engine.setting("avatar_sent")
+        if not self.share or not (self.pic or was) or (was and was[0] == sig[0] and (not self.pic or sig[1] - was[1] < 10 * 3600)):
+            return
+
+        def run():
+            try:
+                for sec in [self.secret] + self.aliases:
+                    _publish(sec, {"k": "pic", "v": 1, "ts": int(sig[1]), "d": self.pic})
+                engine.set_setting("avatar_sent", sig)
+            except Exception as e:  # noqa: BLE001
+                engine.log(f"freunde: bild {e!r}")
+        threading.Thread(target=run, daemon=True).start()
+
     def _retract(self):
         sec = self.secret
 
@@ -720,6 +770,9 @@ class Friends:
             try:
                 _publish(sec, {"k": "prof", "v": 1, "name": self.name, "ts": int(time.time()), "now": None, "pl": False,
                                "recent": [], "recs": []})
+                if engine.setting("avatar_sent"):
+                    _publish(sec, {"k": "pic", "v": 1, "ts": int(time.time()), "d": ""})
+                    engine.set_setting("avatar_sent", None)
             except Exception:  # noqa: BLE001
                 pass
         threading.Thread(target=run, daemon=True).start()
@@ -1152,6 +1205,16 @@ class Friends:
                 per[dv] = (m, tm)
         return pick_state(per)
 
+    @staticmethod
+    def pic_in(sec, events):
+        """Neuestes Profilbild aus den Nachrichten eines Themas; None = keins dabei, "" = entfernt."""
+        best = None
+        for e in events:
+            m = _open(sec, e.get("message", ""))
+            if m and m.get("k") == "pic" and isinstance(m.get("d"), str) and len(m["d"]) <= 4000 and (best is None or int(m.get("ts") or 0) >= best[0]):
+                best = (int(m.get("ts") or 0), m["d"])
+        return best and best[1]
+
     # ----- Abgleich mit dem Handy (über handy_sync) -----
     @property
     def gone(self):
@@ -1304,6 +1367,8 @@ class Friends:
                                             "error": None}
                     else:
                         out[f["secret"]] = {**f, "error": None}
+                    pic = self.pic_in(f["secret"], allev.get(f["secret"], []))
+                    out[f["secret"]]["pic"] = f.get("pic", "") if pic is None else pic
                 except Exception as e:  # noqa: BLE001
                     out[f["secret"]] = {**f, "error": str(e)[:60]}
             ths = [threading.Thread(target=one, args=(f,)) for f in snap]

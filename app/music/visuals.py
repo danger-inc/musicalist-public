@@ -31,17 +31,11 @@ from tui import label, hbox, vbox
 MODES = [("orbit", "orbit", "󰽥"), ("saeulen", "säulen", "󰐰"), ("linien", "linien", "󱑽"), ("matrix", "matrix", "󰝘")]
 
 CSS = """
-.vz-title { font-size: 26px; }
-.vz-artist { font-size: 15px; color: @primary; }
-.vz-album { color: alpha(@foreground, 0.55); }
-.vz-time { color: alpha(@foreground, 0.55); font-size: 11px; }
-.vz-info { padding: 0 4px 6px 4px; }
-button.vz-mode { background: none; border: 1px solid transparent; box-shadow: none; padding: 2px 9px;
-    border-radius: 4px; color: alpha(@foreground, 0.75); min-height: 0; min-width: 0; outline: none; }
-button.vz-mode:hover { background-color: alpha(@primary, 0.12); color: @foreground; }
-button.vz-mode:checked { background-color: alpha(@primary, 0.22); border-color: alpha(@primary, 0.55); color: @foreground; }
-button.vz-mode .accent { color: @primary; }
-.vz-hint { color: alpha(@foreground, 0.4); font-size: 11px; }
+.vz-frame { background: @mus_field; border: 1px solid alpha(@foreground, 0.15); border-radius: 8px; padding: 14px; }
+.vz-full { background: @mus_field; padding: 60px 80px; }
+.vz-full .vz-frame { border: none; padding: 0; background: none; }
+window.mus .vz-full .vz-title { font-size: 30px; font-weight: bold; }
+window.mus .vz-full .m, window.mus .vz-full label.vz-artist { font-size: 20px; }
 """
 
 
@@ -404,75 +398,71 @@ class Canvas(Gtk.DrawingArea):
             cr.fill()
 
 
-class Visuals(Gtk.Overlay):
-    """Seite mit Leinwand + Modusleiste oben + Titel unten. player: engine.Player, cover_grid(url, n) → Raster."""
+class Visuals(Gtk.Box):
+    """Ansicht „visuals“: Moduswahl, Leinwand, im Vollbild darunter der Titel. cover_grid(url, n) → Raster."""
 
     def __init__(self, player, cava, cover_grid, get_mode, set_mode, on_focus):
-        super().__init__(hexpand=True, vexpand=True)
-        self.p, self.cava, self.cover_grid = player, cava, cover_grid
-        self.set_mode_pref, self.on_focus = set_mode, on_focus
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=14, hexpand=True, vexpand=True)
+        from parts import Pic, btn, chips, cls, grow, margins
+        self.p, self.cava, self.cover_grid, self.set_mode_pref, self.on_focus = player, cava, cover_grid, set_mode, on_focus
+        self.cls, self.full, self._hide_id, self.url = cls, False, None, None
         self.canvas = Canvas(self)
-        self.set_child(self.canvas)
-        self.url = None
-
-        bar = hbox(spacing=4, halign=Gtk.Align.START, valign=Gtk.Align.START)
-        bar.set_margin_top(6)
-        self.mode_btns = {}
-        group = None
-        for mid, name, icon in MODES:
-            b = Gtk.ToggleButton(focus_on_click=False, tooltip_text=f"{name} (v wechselt)")
-            b.add_css_class("vz-mode")
-            b.set_child(hbox(label(icon, "accent"), label(name), spacing=6))
-            if group:
-                b.set_group(group)
-            group = group or b
-            b.connect("toggled", lambda btn, m=mid: btn.get_active() and self.set_mode(m))
-            bar.append(b)
-            self.mode_btns[mid] = b
-        self.add_overlay(bar)
-        self.bar = bar
-        full = tui.Button("󰊓 vollbild", lambda: self.on_focus(None), tooltip="Vollbild ohne Rahmen (f) – Esc zurück")
-        full.set_halign(Gtk.Align.END)
-        full.set_valign(Gtk.Align.START)
-        full.set_margin_top(6)
-        self.full_btn = full
-        self.add_overlay(full)
-
-        self.title = label("", "vz-title", ellipsize=True)
-        self.artist = label("", "vz-artist", ellipsize=True)
-        self.album = label("", "vz-album", ellipsize=True)
-        self.meter = tui.Meter(1000, self._seek, mark=False, scroll="h")
-        self.meter.set_size_request(220, -1)
-        self.meter.set_hexpand(False)
-        self.pos = label("0:00", "vz-time")
-        self.dur = label("0:00", "vz-time")
-        info = vbox(self.title, self.artist, self.album,
-                    hbox(self.pos, self.meter, self.dur, spacing=8, halign=Gtk.Align.START), spacing=3)
-        info.add_css_class("vz-info")
-        info.set_halign(Gtk.Align.START)
-        info.set_valign(Gtk.Align.END)
-        self.info = info
-        self.add_overlay(info)
-        self.hint = label("v modus · f vollbild", "vz-hint")
-        self.hint.set_halign(Gtk.Align.END)
-        self.hint.set_valign(Gtk.Align.END)
-        self.hint.set_margin_bottom(8)
-        self.add_overlay(self.hint)
-
+        self.chips = chips([(m, f"{icon} {name}") for m, name, icon in MODES], None, self.set_mode)
+        self.note = label("verschwindet nach 2 s", "m")
+        self.esc = btn("esc", lambda: self.on_focus(False), tip="vollbild beenden")
+        self.top = hbox(self.chips, grow(), self.note, self.esc, spacing=14)
+        self.chips.set_hexpand(False)
+        self.frame = cls(Gtk.Box(vexpand=True), "vz-frame")
+        self.frame.append(self.canvas)
+        self.foot = margins(hbox(label("v wechselt den modus", "m", "sm", hexpand=True), btn("󰊓 vollbild  f", lambda: self.on_focus(True)), spacing=8), 0, 0, 14)
+        self.pic, self.title, self.artist, self.time = Pic(76), label("", "vz-title", ellipsize=True), label("", "m", "vz-artist", ellipsize=True), label("", "m")
+        self.info = hbox(self.pic, vbox(self.title, self.artist, spacing=0, hexpand=True, valign=Gtk.Align.CENTER), self.time, spacing=20)
+        for w in (self.top, self.frame, self.foot, self.info):
+            self.append(w)
+        mo = Gtk.EventControllerMotion()
+        mo.connect("motion", self._motion)
+        self.add_controller(mo)
         self.connect("map", lambda *_: self.cava.want("visuals", True))
         self.connect("unmap", lambda *_: self.cava.want("visuals", False))
-        self.set_mode(get_mode() if get_mode() in self.mode_btns else "orbit", save=False)
+        self.set_mode(get_mode() if get_mode() in self.chips.btns else "orbit", save=False)
+        self.set_full(False)
+
+    def set_full(self, on):
+        self.full = on
+        self.cls(self, "vz-full", on=on)
+        for w in (self.note, self.esc, self.info):
+            w.set_visible(on)
+        self.foot.set_visible(not on)
+        self._controls(True)
+        if on:
+            self._motion()
+
+    def _controls(self, on):
+        for w in (self.top, self.info):
+            w.set_opacity(1 if on else 0)
+        self.set_cursor_from_name(None if on else "none")
+
+    def _motion(self, *_):
+        """Im Vollbild: Leiste und Titel nur zeigen, solange sich die Maus bewegt (2 s)."""
+        if not self.full:
+            return
+        self._controls(True)
+        if self._hide_id:
+            GLib.source_remove(self._hide_id)
+
+        def hide():
+            self._hide_id = None
+            if self.full:
+                self._controls(False)
+            return False
+        self._hide_id = GLib.timeout_add(2000, hide)
 
     def info_height(self):
-        return self.info.get_height() + 12 if self.info.get_visible() else 0
+        return 0
 
     def set_mode(self, mode, save=True):
-        if mode not in self.mode_btns:
-            return
         self.canvas.mode = mode
-        b = self.mode_btns[mode]
-        if not b.get_active():
-            b.set_active(True)
+        self.chips.set(mode)
         if save:
             self.set_mode_pref(mode)
         self.canvas.queue_draw()
@@ -480,30 +470,18 @@ class Visuals(Gtk.Overlay):
     def cycle(self):
         ids = [m[0] for m in MODES]
         self.set_mode(ids[(ids.index(self.canvas.mode) + 1) % len(ids)])
-
-    def set_narrow(self, narrow):
-        for mid, b in self.mode_btns.items():
-            b.get_child().get_last_child().set_visible(not narrow or b.get_active())
-        self.hint.set_visible(not narrow)
-        self.full_btn.set_label("󰊓" if narrow else "󰊓 vollbild")
-        self.title.remove_css_class("vz-title")
-        self.title.add_css_class("np-title" if narrow else "vz-title")
+        self._motion()
 
     def on_spectrum(self, vals):
         if self.canvas.get_mapped():
             self.canvas.set_vals(vals)
 
-    def _seek(self, v):
-        if self.p.dur:
-            self.p.seek(v / 1000 * self.p.dur)
-
     def update_track(self):
         t = self.p.current
         self.title.set_label(t["title"] if t else "nichts läuft")
-        self.artist.set_label(t["artist"] if t else "⁴ suchen → titel wählen")
-        self.album.set_label(t.get("album") or "" if t else "")
-        self.album.set_visible(bool(t and t.get("album")))
+        self.artist.set_label(t["artist"] if t else "")
         url = t.get("thumb") if t else None
+        self.pic.show(url)
         if url != self.url:
             self.url = url
             self.canvas.cover = None
@@ -517,8 +495,4 @@ class Visuals(Gtk.Overlay):
 
     def update_pos(self):
         from engine import fmt
-        p = self.p
-        dur = p.dur or (p.current or {}).get("duration") or 0
-        self.pos.set_label(fmt(p.pos))
-        self.dur.set_label(fmt(dur))
-        self.meter.set_value(int(p.pos / dur * 1000) if dur else 0)
+        self.time.set_label(f"{fmt(self.p.pos)} / {fmt(self.p.dur or (self.p.current or {}).get('duration') or 0)}")

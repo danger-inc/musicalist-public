@@ -24,7 +24,8 @@ DEFAULT_URL = "https://musicserver.tailf63251.ts.net"
 FILE = os.path.join(engine.DATA, "account.json")
 # Einstellungen, die zwischen den Geräten einer Person gleich sein sollen (nichts Rechner-Gebundenes wie Pfade/Fensterlage)
 SYNC_KEYS = ("history", "crossfade", "eq", "eq_custom", "ctl_bar", "lib_order", "pixel", "pixel_cfg", "visual", "quick_n", "quick_side",
-             "quick_res", "dislikes", "last_playlist", "recap_auto", "analyse_art", "eco_spec", "yt_history", "tv_bar", "autoplay")
+             "quick_res", "dislikes", "last_playlist", "recap_auto", "analyse_art", "eco_spec", "yt_history", "tv_bar", "autoplay",
+             "player_bar", "start_order", "start_hide", "quick_page", "avatar")
 
 
 class ServerError(Exception):
@@ -560,6 +561,12 @@ class Account:
         engine.set_setting("acct_devs", now)
         fr.devices_changed()
         return len(now)
+
+    def remove_device(self, key):
+        """Gerät aus der Liste nehmen (blockierend). Angemeldet bleibt es, bis das Passwort geändert wird."""
+        self._call("DELETE", f"/v1/blob/{key}", token=self.st["token"])
+        engine.set_setting("acct_devs", {k: v for k, v in (engine.setting("acct_devs") or {}).items() if k != key})
+        self.player.friends.devices_changed()
 
     def _stats(self):
         """Wöchentliche Statistik: für jede abgeschlossene Woche mit Hörprotokoll einmal einen Block „stats.w.<Jahr>-W<KW>“ auf den Server

@@ -778,6 +778,7 @@ class EndFx(Gtk.Widget):
         super().__init__(can_target=False, can_focus=False, hexpand=True, vexpand=True)
         self._win = weakref.ref(win)
         self._sw = None                        # das gezogene ScrolledWindow (nur während des Zugs)
+        self._area = None                      # Fläche, an deren Rand der Verlauf steht
         self._x = 0.0                          # Zugweg in px (>= 0)
         self._dir = 1                          # 1 = unteres Ende, -1 = oberes
         self._px = 0.5                         # Zeigerlage 0..1 im ScrolledWindow
@@ -855,6 +856,10 @@ class EndFx(Gtk.Widget):
         log("kandidat", cand, "pick", type(win.pick(self._pos[0], self._pos[1], Gtk.PickFlags.DEFAULT)).__name__)
         if cand is None:
             return False
+        area = getattr(win, "endfx_area", None)          # Fenster mit Spalten: die ganze Spalte statt der inneren Liste (None = kein Effekt)
+        self._area = area(cand) if area else cand
+        if self._area is None:
+            return False
         self._sw = cand                         # stark halten (sonst stirbt der Python-Wrapper sofort); wird beim Auslaufen gelöst
         self._dir = 1 if dy > 0 else -1
         ok, r = cand.compute_bounds(win)
@@ -879,7 +884,7 @@ class EndFx(Gtk.Widget):
             self.remove_tick_callback(self._tid)
             self._tid = 0
         self._x = 0.0
-        self._sw = None
+        self._sw = self._area = None
         self._ticking = False
         self.set_opacity(0)
         self.queue_draw()
@@ -918,7 +923,7 @@ class EndFx(Gtk.Widget):
         sw = self._sw
         if sw is None or self._x < 0.3 or Pango is None:
             return
-        r = self._visible(sw)
+        r = self._visible(self._area)
         win = self._win()
         if r is None or win is None or self._pos is None:
             return

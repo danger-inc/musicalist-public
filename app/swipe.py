@@ -214,10 +214,11 @@ class SwipeBack:
     waagerechtes Wischen selbst braucht."""
 
     def __init__(self, content, can_back, back, blocked=None, where=None, target=None,
-                 can_fwd=None, fwd=None, fwd_target=None, mouse=True, goto=None):
+                 can_fwd=None, fwd=None, fwd_target=None, mouse=True, goto=None, ready=None):
         _install_css()
         self.can_back, self.back, self.blocked = _weak(can_back), _weak(back), _weak(blocked)
         self.where, self.target = _weak(where), _weak(target)
+        self.ready = _weak(ready)    # optional: ready() → Zielseite steht (Inhalt, Scrollstand); bis dahin bleibt ihr altes Bild
         self.can_fwd, self.fwd, self.fwd_target = _weak(can_fwd), _weak(fwd), _weak(fwd_target)
         # Automatischer Vorwärts-Verlauf: Wer nur goto(schlüssel) -> bool liefert (Seite per where()-Schlüssel
         # öffnen), bekommt „vor“ geschenkt: jede Zurück-Geste merkt die verlassene Seite.
@@ -598,7 +599,7 @@ class SwipeBack:
             # (Überblenden ging schief: die Seiten sind durchscheinend, Cross-Fade/Deckkraft-Ebenen dimmten Text und UI
             # für 1–3 Bilder. Direkt nach back() ist die Live-Seite außerdem ~100–150 ms leer.)
             t = st["t"]
-            if "t_live" not in st and t >= 0.5 and live is not None and _cnt(live)[2] > 3:
+            if "t_live" not in st and t >= 0.5 and live is not None and _cnt(live)[2] > 3 and (self.ready is None or self.ready()):
                 st["t_live"] = t
             if node is None or t >= 1.0 or "t_live" in st:
                 if live is not None:

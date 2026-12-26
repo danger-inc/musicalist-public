@@ -16,7 +16,7 @@
 <p align="center"><!-- gh-note --><sub>tip: the glass button (󰃝, top right) makes the window see-through, like the terminal – needs a compositor with blur, e.g. hyprland.</sub></p>
 
 youtube music player in the terminal look of the suite (gtk4): search, library, radio/autoplay, lyrics, spectrum
-(cava), media keys (mpris), a detailed **listening analysis** with weekly, monthly and yearly reviews (tab 7) and,
+(cava), media keys (mpris), a detailed **listening analysis** with weekly, monthly and yearly reviews (alt+4) and,
 if you want, a **preview card** that slides up at the bottom when the mouse hits the screen edge
 (space = pause, ←/→ = previous/next track).
 
@@ -96,7 +96,7 @@ if it causes trouble: just leave it off.
 
 ## login
 
-in the tab "bibliothek" click "mit zen/firefox anmelden": musicalist takes over the youtube session from your
+in settings → "konto & geräte" click "mit zen/firefox anmelden": musicalist takes over the youtube session from your
 zen, firefox or librewolf profile (snap/flatpak too). log in at music.youtube.com there first.
 chrome/chromium don't work (they encrypt their cookies).
 **playback needs a login with YouTube Premium:** searching and browsing work without, but tracks only play
@@ -108,14 +108,14 @@ uploaded anywhere.
 
 ## keys
 
-space play/pause · n/p next/previous · ←/→ seek · +/− volume · l ♥ · a add to playlist · / search · 1–7 tabs ·
-h history bar · v/f visuals mode/fullscreen · ? all keys · q closes (not esc – so you don't close it by accident).
-in "analyse": w/m/j/g week/month/year/all time · page up/down earlier/later period · home back to now.
+space play/pause · n/p next/previous · ←/→ seek · +/− volume · l ♥ · d dislike · a add to playlist · / search · alt+1–6 pages ·
+t cinema mode · k karaoke · e sound · s sleep timer · , settings · h history · v/f visuals mode/fullscreen · ? all keys · q closes (not esc – so you don't close it by accident).
+in "hörverhalten": w/m/j/g week/month/year/all time · page up/down earlier/later period · home back to now.
 
-## listening analysis (tab 7)
+## listening analysis (alt+4, "hörverhalten")
 
 musicalist keeps a precise log of what you play – only on your device (`hoerprotokoll.jsonl` next to the
-settings), only while the history is switched on (settings), and you can delete it in the tab. per track it notes
+settings), only while the history is switched on (settings), and you can delete it in the settings ("verlauf & daten"). per track it notes
 how long you really listened, how it ended (finished, skipped, back, switched), seeking and pauses, where it came
 from (radio, playlist, album, search …), the album, likes, volume and the output (headphones, speakers, bluetooth).
 

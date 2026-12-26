@@ -2,7 +2,7 @@
 # Playlist-Auswahl („zu playlist hinzufügen“). Im Stil des Kontomenüs (.kpop): Kopf, Rubriken mit Linie,
 # Einträge mit Symbol und Taste rechts. Die Playlist-Liste ist eine zweite Seite im selben Popover.
 # Außerdem: Maus länger als 0,18 s auf einem Titel → Stream-Adresse vorwärmen (Klick spielt dann sofort).
-import os, subprocess, time
+import os, time
 
 import gi
 gi.require_version("Gtk", "4.0")
@@ -73,7 +73,6 @@ class SongMenus:
         main.append(head)
         main.append(label(fr.album_artist(alb), "kp-sub", ellipsize=True))
         it = lambda *a, **k: self._item(main, pop, *a, **k)
-        self._rub(main, "album")
         it("󰀥", "album öffnen", lambda: w.open_detail("album", bid))
 
         def tracks(fn):
@@ -84,12 +83,12 @@ class SongMenus:
                     fn(res[1])
             tui.background(p.music.album, bid, done=done)
         it("󰋽", "info", lambda: self.info_popup(widget, x, y, "album", bid, title, fr.album_artist(alb)))
-        it("󰐊", "album abspielen", lambda: tracks(lambda ts: p.play_tracks(ts)))
-        it("+", "an warteschlange anhängen", lambda: tracks(lambda ts: ([p.add(dict(t)) for t in ts], w.say(f"{len(ts)} titel angehängt"))))
+        it("󰐊", "abspielen", lambda: tracks(lambda ts: p.play_tracks(ts)))
+        it("+", "an warteschlange", lambda: tracks(lambda ts: ([p.add(dict(t)) for t in ts], w.say(f"{len(ts)} titel angehängt"))))
         _on = engine.sammlung_has("album", bid)
 
         def _heart():
-            engine.sammlung_set("album", bid, title, "", not _on)
+            engine.sammlung_set("album", bid, title, fr.album_artist(alb), not _on, alb.get("thumb") or engine.pic_of(alb))
             w.say(f"„{title}“ ist jetzt in deiner bibliothek (gemerkt)" if not _on else f"„{title}“ aus der bibliothek genommen")
             if hasattr(w, "update_sammlung"):
                 w.update_sammlung()
@@ -229,63 +228,47 @@ class SongMenus:
         cur = p.current is not None and p.current.get("videoId") == t.get("videoId")
         loc = localmusic.is_local(t)
         it = lambda *a, **k: self._item(main, pop, *a, **k)
-        self._rub(main, "abspielen")
         if not cur:
             it("󰐊", "jetzt abspielen", lambda: (p.play_now(t), p.start_radio(t) if p.autoplay and not loc else None), "klick")
         it("»", "als nächstes", lambda: (p.add(dict(t), next_=True), w.say(f"» {t['title']}")))
-        it("+", "an warteschlange anhängen", lambda: (p.add(dict(t)), w.say(f"+ {t['title']}")))
+        it("+", "an warteschlange", lambda: (p.add(dict(t)), w.say(f"+ {t['title']}")))
         if not loc:
-            it("󰐹", "radio zu diesem titel", lambda: (p.start_radio(t), w.say("radio startet …")))
-            self._rub(main, "sammeln")
-            it("󰐒", "zu playlist hinzufügen", lambda: self._show_pl(stack, pl_box, pop, [t]), "›", close=False)
-            import sharedlist
-            for sl in sharedlist.mine()[:4]:          # gemeinsame Playlists direkt im Menü
-                def add_shared(sl=sl):
-                    me = (p.friends.name if getattr(p, "friends", None) is not None else "") or "ich"
-                    tui.background(sharedlist.add, sl["code"], t, me,
-                                   done=lambda r, n=sl["name"]: w.say(str(r), error=True) if isinstance(r, Exception) else w.say(f"zu „{n}“ hinzugefügt"))
-                it("󰡉", f"zu „{sl['name']}“ (gemeinsam)", add_shared)
-        if not loc:
+            it("󰐹", "radio zum titel", lambda: (p.start_radio(t), w.say("radio startet …")))
+            self._rub(main)
             liked = bool(t.get("liked") or (w.account is None and engine.is_local_liked(t.get("videoId"))))
-            it("󰋑" if liked else "󰋕", "gefällt mir nicht mehr" if liked else "gefällt mir",
-               lambda: p.rate(t, not liked), "l" if cur else "")
-        if not loc:
+            it("󰋑" if liked else "󰋕", "gefällt mir nicht mehr" if liked else "gefällt mir", lambda: p.rate(t, not liked), "l" if cur else "")
             dis = engine.is_disliked(t.get("videoId"))
-            it("󰔑" if dis else "󰔒", "„gefällt mir nicht“ zurücknehmen" if dis else "gefällt mir nicht",
-               lambda: p.dislike(t, not dis), "d" if cur else "")
-        if not loc and getattr(p, "friends", None) is not None:
-            def _all():
-                if p.friends.recommend(t):
-                    w.say("freunde sehen: empfohlen" + ("" if p.friends.share else " – sobald du teilen einschaltest (bibliothek → freunde)"))
-            it("󰡉", "teilen", lambda: self._show_share(stack, share_box, pop, _all,
-                                                    lambda fx: (p.friends.send_to(fx, t), w.say(f"an {fx.get('name') or 'freund'} geschickt")),
-                                                    f"„{t.get('title') or '?'}“"), "›", close=False)
-        if t.get("artist") or t.get("albumId") or t.get("podcastId"):
-            self._rub(main, "öffnen")
-            if t.get("podcastId"):
-                it("󰦖", f"podcast · {t.get('album') or t.get('artist') or 'öffnen'}", lambda: w.open_detail("podcast", t["podcastId"]))
-            elif t.get("artist"):
-                it("󰠃", f"künstler · {(t.get('artist') or '').split(',')[0]}", lambda: w.open_artist(t))
-            if t.get("albumId"):
-                it("󰀥", f"album · {t.get('album') or 'öffnen'}", lambda: w.open_detail("album", t["albumId"]))
-        if not loc:
-            it("󰋽", "info", lambda: self.info_popup(widget, x, y, "track", t["videoId"], t.get("title"), t.get("artist") or "", t))
-        if cur:
-            it("󰍰", "lyrics", lambda: w.show_tab("lyrics"), "4")
-        self._rub(main)
-        if not loc:
+            it("󰔑" if dis else "󰔒", "„gefällt mir nicht“ zurücknehmen" if dis else "gefällt mir nicht", lambda: p.dislike(t, not dis), "d" if cur else "")
+            it("󰐒", "zu playlist", lambda: self._show_pl(stack, pl_box, pop, [t]), "a ›" if cur else "›", close=False)
+            if getattr(p, "friends", None) is not None:
+                def _all():
+                    if p.friends.recommend(t):
+                        w.say("deine freund·innen sehen: empfohlen" + ("" if p.friends.share else ", sobald du teilen einschaltest (einstellungen → freigaben)"))
+                it("󰡉", "teilen", lambda: self._show_share(stack, share_box, pop, _all,
+                                                        lambda fx: (p.friends.send_to(fx, t), w.say(f"an {fx.get('name') or 'freund·in'} geschickt")),
+                                                        f"„{t.get('title') or '?'}“"), "›", close=False)
             off = p.offline
             if off.is_pinned(t["videoId"]):
                 it("󰇚", "offline nicht mehr halten", lambda: (off.unpin([t["videoId"]]), w.say("offline: freigegeben")))
             else:
                 it("󰇚", "offline speichern", lambda: (off.pin([t]), w.say(f"offline: {t['title']} wird geladen …")))
+        self._rub(main)
+        if t.get("podcastId"):
+            it("󰦖", f"podcast · {t.get('album') or t.get('artist') or 'öffnen'}", lambda: w.open_detail("podcast", t["podcastId"]))
+        elif t.get("artist"):
+            it("󰠃", f"künstler·in · {(t.get('artist') or '').split(',')[0]}", lambda: w.open_artist(t))
+        if t.get("albumId"):
+            it("󰀥", f"album · {t.get('album') or 'öffnen'}", lambda: w.open_detail("album", t["albumId"]))
+        if cur:
+            it("󰍰", "text", lambda: w.show_tab("lyrics"))
+        if not loc:
+            it("󰋽", "info", lambda: self.info_popup(widget, x, y, "track", t["videoId"], t.get("title"), t.get("artist") or "", t))
         if loc and not localmusic.is_pod(t):
             folder = os.path.dirname(localmusic.path_of(t["videoId"]))
             it("󰉋", "im ordner zeigen", lambda: engine.open_url(folder))
         else:
             url = f"https://music.youtube.com/watch?v={t['videoId']}"
-            it("󰆏", "link kopieren", lambda: (Gdk.Display.get_default().get_clipboard().set_content(Gdk.ContentProvider.new_for_value(url)),
-                        w.say("link kopiert")))
+            it("󰆏", "link kopieren", lambda: (Gdk.Display.get_default().get_clipboard().set_content(Gdk.ContentProvider.new_for_value(url)), w.say("link kopiert")))
             it("↗", "im browser öffnen", lambda: engine.open_url(url))
         if extra:
             self._rub(main)
@@ -305,30 +288,28 @@ class SongMenus:
         tui.clear(box)
         self._item(box, pop, "‹", "zurück", lambda: stack.set_visible_child_name("main"), close=False)
         self._rub(box)
-        box.append(label("󰡉  teilen → an …", "kp-head"))
+        box.append(label("teilen an", "kp-head"))
         sub = label(what, "kp-sub", ellipsize=True)
         sub.set_max_width_chars(36)
         box.append(sub)
-        self._item(box, pop, "󰡉", "an alle freunde empfehlen", to_all)
-        self._rub(box)
         fr = sorted(self.p.friends.friends, key=lambda f: (f.get("name") or "").lower())
         lst = vbox(spacing=1)
-        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
-                                    max_content_height=320, child=lst)
+        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, max_content_height=320, child=lst)
 
         def fill(q=""):
             tui.clear(lst)
             hit = [f for f in fr if q in (f.get("name") or "").lower()]
             for fx in hit:
-                self._item(lst, pop, "󰀄", fx.get("name") or "freund", lambda fx=fx: to_friend(fx))
+                self._item(lst, pop, "󰀄", fx.get("name") or "freund·in", lambda fx=fx: to_friend(fx))
             if not hit:
-                lst.append(label("niemand gefunden" if fr else "noch keine freunde", "kp-empty"))
-        if len(fr) > 6:
-            entry = tui.Entry("freund suchen …")
-            entry.connect("changed", lambda e: fill(e.get_text().strip().lower()))
-            box.append(entry)
+                lst.append(label("niemand gefunden" if fr else "noch keine freund·innen", "kp-empty"))
+        entry = tui.Entry("freund·in suchen")
+        entry.connect("changed", lambda e: fill(e.get_text().strip().lower()))
+        box.append(entry)
         box.append(scroll)
         fill()
+        self._rub(box)
+        self._item(box, pop, "󰡉", "an alle empfehlen", to_all)
         stack.set_visible_child_name("share")
 
     # ---------- Playlist-Auswahl ----------
@@ -357,52 +338,65 @@ class SongMenus:
         if back:
             self._item(box, pop, "‹", "zurück", back, close=False)
             self._rub(box)
-        head = label("󰐒  zu playlist hinzufügen", "kp-head")
-        box.append(head)
+        box.append(hbox(label("zu playlist", "kp-head"), label("a", "m", "sm"), spacing=6))
         s = label(what, "kp-sub", ellipsize=True)
         s.set_max_width_chars(36)
         box.append(s)
         if w.account is None:
-            box.append(label("dafür erst anmelden (󰀄 konto → mit zen / firefox anmelden)", "kp-empty", wrap=True))
+            box.append(label("dafür erst bei youtube music anmelden (einstellungen → konto & geräte)", "kp-empty", wrap=True))
             return
         lst = vbox(spacing=1)
-        scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True,
-                                    max_content_height=320, child=lst)
-        box.append(scroll)
-        self._rub(box)
-        entry = tui.Entry("name der neuen playlist …")
-        entry.set_visible(False)
-        new_btn = self._item(box, pop, "+", "neue playlist …", lambda: (entry.set_visible(True), entry.grab_focus()),
-                             close=False, cls="pl-new")
+        entry = tui.Entry("suchen oder neu anlegen")
         box.append(entry)
+        box.append(Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, propagate_natural_height=True, max_content_height=320, child=lst))
+        self._rub(box)
 
         def create():
             name = entry.get_text().strip()
             if not name:
-                return
+                entry.set_placeholder_text("name der neuen playlist")
+                return entry.grab_focus()
             pop.popdown()
             self.create(name, tracks)
-        entry.connect("activate", lambda *_: create())
-        new_btn.set_tooltip_text("neue (private) playlist mit diesen titeln anlegen")
+        new = self._item(box, pop, "+", "neue playlist …", create, close=False)
+        new.set_tooltip_text("neue (private) playlist mit diesen titeln anlegen")
+
+        def filt(*_):
+            q = entry.get_text().strip().lower()
+            for r in w._children(lst):
+                if hasattr(r, "find"):
+                    r.set_visible(q in r.find)
+            new.get_child().get_first_child().get_next_sibling().set_label(f"„{entry.get_text().strip()}“ neu anlegen" if q else "neue playlist …")
+        entry.connect("changed", filt)
+
+        def enter(*_):                       # ein Treffer: der; keiner: neu anlegen
+            hit = [r for r in w._children(lst) if getattr(r, "find", None) and r.get_visible()]
+            if hit and entry.get_text().strip():
+                hit[0].emit("clicked")
+            else:
+                create()
+        entry.connect("activate", enter)
 
         def show(pls):
             tui.clear(lst)
             if isinstance(pls, Exception):
                 lst.append(label(f"playlists laden ging nicht: {str(pls)[:80]}", "kp-empty", wrap=True))
                 return
-            if self.last_pl and any(pl["id"] == self.last_pl[0] for pl in pls):
-                lst.append(label("zuletzt", "kp-rub"))
-                b = self._item(lst, pop, "󰐒", self.last_pl[1], lambda pl=self.last_pl: self.add(pl, tracks))
-                GLib.idle_add(lambda: (b.grab_focus(), False)[1])     # „a“, dann Enter
-                lst.append(label("alle", "kp-rub"))
+            last = self.last_pl[0] if self.last_pl else None
+            pls = sorted(pls, key=lambda pl: pl["id"] != last)              # zuletzt benutzte zuerst: „a“, dann Enter
             if not pls:
                 lst.append(label("noch keine eigenen playlists", "kp-empty"))
+            right = lambda pl: "zuletzt" if pl["id"] == last else str(pl.get("count") or "")
             if n == 1:
-                self._rows_single(lst, pop, pls, tracks[0])
-                return
-            for pl in pls:
-                self._item(lst, pop, "󰲸", pl["title"], lambda pl=pl: self.add((pl["id"], pl["title"]), tracks),
-                           str(pl.get("count") or ""))
+                self._rows_single(lst, pop, pls, tracks[0], right)
+                done = self._item(box, pop, "", "󰄬 fertig", lambda: None, cls="done")
+                done.set_child(label("󰄬 fertig", xalign=0.5))
+            else:
+                for pl in pls:
+                    self._item(lst, pop, "󰲸", pl["title"], lambda pl=pl: self.add((pl["id"], pl["title"]), tracks), right(pl)).find = pl["title"].lower()
+            first = lst.get_first_child()
+            if first is not None and pls:
+                GLib.idle_add(lambda: first.grab_focus() and False)
         if self.playlists is not None and time.monotonic() - self.pl_time < PL_TTL:
             show(self.playlists)
         else:
@@ -414,18 +408,17 @@ class SongMenus:
                 show(res)
             tui.background(self.p.music.editable_playlists, done=done)
 
-    def _rows_single(self, lst, pop, pls, t):
+    def _rows_single(self, lst, pop, pls, t, right=lambda pl: str(pl.get("count") or "")):
         """Ein Titel: Haken-Liste wie in der Handy-App. Anhaken legt ihn dazu und lässt das Menü offen (mehrere Playlists nacheinander),
         wieder abhaken nimmt ihn zurück; Playlists, in denen er schon liegt, sind abgehakt („schon drin“)."""
         vid, w = t["videoId"], self.win
         inside, added = set(), {}                    # inside: schon vorher drin · added: pid → setVideoId aus dieser Auswahl
-        rows = {}
+        rows, s_rows = {}, {}
 
         def mark(pid):
             b = rows.get(pid)
             if b is not None:
                 on = pid in inside or pid in added
-                b.get_child().get_first_child().set_label("[■]" if on else "[ ]")
                 (b.add_css_class if on else b.remove_css_class)("pl-has")
 
         def toggle(pl):
@@ -473,8 +466,19 @@ class SongMenus:
                         w.say(f"󰀦 bereits in „{title}“", error=True)
                 tui.background(self.p.music.add_one, pid, vid, done=done)
         for pl in pls:
-            b = self._item(lst, pop, "[ ]", pl["title"], lambda pl=pl: toggle(pl), str(pl.get("count") or ""), close=False)
+            b = self._item(lst, pop, "", pl["title"], lambda pl=pl: toggle(pl), right(pl), close=False)
+            self._tick(b)
+            b.find = pl["title"].lower()
             rows[pl["id"]] = b
+        import sharedlist
+        for sl in sharedlist.mine():                  # gemeinsame Playlists: Klick legt den Titel dazu
+            def add_shared(sl=sl):
+                me = (self.p.friends.name if getattr(self.p, "friends", None) is not None else "") or "ich"
+                tui.background(sharedlist.add, sl["code"], t, me, done=lambda r, n=sl["name"]: w.say(str(r), error=True) if isinstance(r, Exception)
+                               else (s_rows[sl["code"]].add_css_class("pl-has"), w.say(f"zu „{n}“ hinzugefügt")))
+            b = s_rows[sl["code"]] = self._item(lst, pop, "", sl["name"], add_shared, "󰡉 gemeinsam", close=False)
+            self._tick(b)
+            b.find = sl["name"].lower()
 
         def got(res):
             if isinstance(res, Exception):
@@ -483,8 +487,19 @@ class SongMenus:
             for pid in rows:
                 mark(pid)
         tui.background(self.p.music.playlists_containing, vid, done=got)
-        self._rub(lst)
-        self._item(lst, pop, "󰄬", "fertig", lambda: None)
+
+    @staticmethod
+    def _tick(b):
+        """Kästchen statt Symbol vor den Namen."""
+        row = b.get_child()
+        row.remove(row.get_first_child())
+        box = Gtk.Box(valign=Gtk.Align.CENTER)
+        box.add_css_class("tick")
+        lb = label("󰄬", xalign=0.5)
+        lb.set_hexpand(True)
+        box.append(lb)
+        box.set_hexpand(False)
+        row.prepend(box)
 
     def add(self, pl, tracks):
         pid, title = pl

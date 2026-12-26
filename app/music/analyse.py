@@ -512,14 +512,6 @@ def dur(sec, short=False):
     return f"{m}min"
 
 
-def delta_text(p):
-    if p is None:
-        return ""
-    if abs(p) < 0.5:
-        return "±0 %"
-    return f"{'▲' if p > 0 else '▼'} {abs(p):.0f} %"
-
-
 def story(r):
     """Ein paar Sätze Zusammenfassung – wie ein Rückblick, aber aus den echten Zahlen."""
     b = r["base"]

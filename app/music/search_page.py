@@ -1,17 +1,19 @@
 # musicalist – Suche (Vorschläge, Treffer, „meine“) (Teil von MusicWindow, siehe ui.py). Methoden greifen auf self (das Hauptfenster) zu.
 import time
 
-from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Graphene, Gtk, Pango, PangoCairo
+from gi.repository import Gdk, GLib, Gtk
 
 import tui
-from tui import label, hbox, vbox, esc
+from tui import label, hbox, vbox
 import engine
 from engine import fmt
 import localmusic
 import searchrank
 import myplaylists
-from rows import track_row, coll_row, artist_link
-from widgets import Cover, preview_supported, DESK_POS
+from parts import Pic, Sec, btn, chips, cls, flow, split
+from rows import artist_link, coll_row, track_head, track_row
+
+KINDS = ("alles", "songs", "alben", "künstler", "playlists", "videos", "podcasts", "lokal", "meine")
 
 
 class SearchMixin:
@@ -20,49 +22,41 @@ class SearchMixin:
     # Beim Tippen: nach 120 ms Vorschläge (erster groß, Tab übernimmt ihn), nach 380 ms schon Ergebnisse.
     # Enter sucht sofort. Ergebnisse bleiben 10 min im Speicher; veraltete Antworten werden verworfen.
     def build_search(self):
-        page = vbox(spacing=8)
-        page.set_margin_top(6)
-        self.query = tui.Entry("suchen … (tippen reicht, enter sofort)", activate=lambda: self.do_search(now=True))
+        self.query = tui.Entry("titel, künstler·in, album …", activate=lambda: self.do_search(now=True))
+        self.query.set_hexpand(True)
         self.query.connect("changed", lambda *_: self.on_query_changed())
         qk = Gtk.EventControllerKey(propagation_phase=Gtk.PropagationPhase.CAPTURE)
         qk.connect("key-pressed", self.on_query_key)
         self.query.add_controller(qk)
-        self.kind = tui.Select(lambda k: (self.kind.set_options(self.kind.options, k), self.do_search(now=True)))
-        self.kind.set_options([(k, k) for k in ("alles", "songs", "alben", "playlists", "künstler", "videos", "podcasts", "lokal", "meine")], "alles")
-        self.sugg_row = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, column_spacing=4, row_spacing=2,
-                                    max_children_per_line=12, homogeneous=False, halign=Gtk.Align.START)
-        self.sugg_row.add_css_class("opts")
-        self.sugg_row.add_css_class("sugg-row")
+        field = cls(hbox(label("/", "accent", "h2"), self.query, label("esc leert", "m", "xs"), spacing=8), "sfield")
+        self.kind = "alles"
+        self.kind_chips = chips([(k, k) for k in KINDS], "alles", self.set_kind)
+        self.sugg_row = flow(6, rows=2)
         self.sugg_row.set_visible(False)
-        page.append(tui.Panel("󰍉 suche", vbox(hbox(label("/", "accent"), self.query, self.kind, spacing=10),
-                                              self.sugg_row, spacing=4)))
-        self.top_panel = tui.Panel("wahrscheinlich gemeint")
-        self.top_box = vbox(spacing=0)
-        self.top_panel.body.append(self.top_box)
-        self.top_panel.set_visible(False)
-        page.append(self.top_panel)
-        self.all_box = vbox(spacing=8)          # Kästen je Art (Suche „alles“)
-        self.all_box.set_visible(False)
-        page.append(self.all_box)
-        self.albums_panel = tui.Panel("alben")
-        self.albums_box = vbox(spacing=0)
-        self.albums_panel.body.append(self.albums_box)
-        self.albums_panel.set_visible(False)
-        page.append(self.albums_panel)
-        self.album_cache = {}
-        self.results_panel = tui.Panel("ergebnisse")
+        self.s_note = label("tippen reicht, enter sucht sofort", "empty")
+        self.top_box = vbox()
+        self.top_panel = Sec("wahrscheinlich gemeint", self.top_box)
+        self.all_songs, self.all_side = vbox(spacing=16), vbox(spacing=14)
+        self.all_left = vbox(self.top_panel, self.all_songs, spacing=16)
+        self.all_box = split(self.all_left, self.all_side, weights=(1.7, 1), narrow=700)
         self.results = vbox(spacing=0)
-        self.results_panel.body.append(self.results)
-        self.results_panel.set_visible(False)
-        page.append(self.results_panel)
-        self.add_page("search", page)
+        self.results_panel = Sec("ergebnisse", self.results)
+        self.close_search = self.page_head("suchen")
+        self.add_page("search", self.page_box(self.close_search, vbox(field, self.sugg_row, self.kind_chips, spacing=12), self.s_note, self.all_box, self.results_panel))
+        for w in (self.top_panel, self.all_box, self.results_panel):
+            w.set_visible(False)
         self.search_gen = 0
         self.search_cache = {}        # (q, art) → (zeit, ergebnisse)
         self.top_cache = {}
+        self.album_cache = {}
         self.suggs = []
         self._sugg_id = self._search_id = None
         self._sugg_skip = None        # Text, für den keine Vorschläge mehr gezeigt werden (nach Enter/Klick)
         self.shown_q = None
+
+    def set_kind(self, k):
+        self.kind = k
+        self.do_search(now=True)
 
     def on_query_changed(self):
         q = self.query.get_text().strip()
@@ -72,6 +66,13 @@ class SearchMixin:
                 setattr(self, sid, None)
         if len(q) < 2:
             self.show_suggestions(q, [])
+            if not q:                                  # leer: Ergebnisse weg
+                self.search_gen += 1
+                self.shown_q = None
+                for w in (self.all_box, self.results_panel):
+                    w.set_visible(False)
+                self.s_note.set_label("tippen reicht, enter sucht sofort")
+                self.s_note.set_visible(True)
             return
         if q != self._sugg_skip:
             self._sugg_id = GLib.timeout_add(120, self.load_suggestions)
@@ -91,18 +92,16 @@ class SearchMixin:
         self.suggs = [x for x in items if x.strip().lower() != q.lower()] if items else []
         if items and items[0].strip().lower() == q.lower():
             self.suggs = items[:1] + self.suggs            # genau getroffen: trotzdem vorn (= Enter-Ziel)
+        words = q.lower().split()
+        old = next((f"{t.get('artist') or ''} {t['title']}".strip() for t in self.p.history.items
+                    if t.get("title") and words and all(w in f"{t.get('artist')} {t['title']}".lower() for w in words)), None)
         tui.clear(self.sugg_row)
+        if self.suggs:
+            self.sugg_row.append(label("tab ⇥", "m"))
         for i, text in enumerate(self.suggs):
-            b = Gtk.Button(focus_on_click=False)
-            b.add_css_class("sugg")
-            if i == 0:
-                b.add_css_class("first")
-                b.set_child(hbox(label("󰍉", "accent"), label(text), label("tab", "kp-key"), spacing=6))
-                b.set_tooltip_text("tab übernimmt diesen vorschlag")
-            else:
-                b.set_child(label(text))
-            b.connect("clicked", lambda _b, t=text: self.take_suggestion(t))
-            self.sugg_row.append(b)
+            self.sugg_row.append(btn(("󰍉 " if i == 0 else "") + text, lambda t=text: self.take_suggestion(t), "on" if i == 0 else "q"))
+        if self.suggs and old and old not in self.suggs:
+            self.sugg_row.append(btn("󰋚 " + old, lambda: self.take_suggestion(old), "q", tip="schon mal gehört"))
         self.sugg_row.set_visible(bool(self.suggs))
 
     def take_suggestion(self, text):
@@ -118,9 +117,12 @@ class SearchMixin:
         if kv in (Gdk.KEY_Tab, Gdk.KEY_ISO_Left_Tab) and self.suggs and not state & Gdk.ModifierType.SHIFT_MASK:
             self.take_suggestion(self.suggs[0])
             return True
-        if kv == Gdk.KEY_Down and self.results.get_first_child() is not None:
-            first = self.top_box.get_first_child() if self.top_panel.get_visible() else self.results.get_first_child()
-            if first is not None:
+        if kv == Gdk.KEY_Escape and self.query.get_text():
+            self.query.set_text("")
+            return True
+        if kv == Gdk.KEY_Down:
+            first = self.all_box if self.all_box.get_visible() else self.results
+            if first.get_mapped():
                 first.child_focus(Gtk.DirectionType.TAB_FORWARD)
                 return True
         return False
@@ -135,36 +137,31 @@ class SearchMixin:
             if self._search_id:
                 GLib.source_remove(self._search_id)
                 self._search_id = None
-        kind = self.kind.current
+        kind = self.kind
         if (q, kind) == self.shown_q and not now:
             return
         self.search_gen += 1
         gen = self.search_gen
         key = (q.lower(), kind)
         hit = self.search_cache.get(key)
-        if kind != "alles":
-            self.all_box.set_visible(False)
-        if kind == "alles":                  # alles parallel; wahrscheinlichster Treffer groß, Rest in Kästen
+        self.s_note.set_visible(False)
+        if kind == "alles":                  # alles parallel; wahrscheinlichster Treffer groß, Rest daneben
             self.results_panel.set_visible(False)
-            self.albums_panel.set_visible(False)
-            self.top_panel.set_visible(False)
             self.shown_q = (q, kind)
             self.search_all(q, gen)
             return
+        self.all_box.set_visible(False)
         if kind == "meine":                  # kein Netz: Verlauf, Bibliothek, offline, lokal
-            self.top_panel.set_visible(False)
-            self.albums_panel.set_visible(False)
             self.show_results(self.search_mine(q), kind, q, gen)
         elif kind == "lokal":                # kein Netz: Musikordner durchsuchen
-            self.top_panel.set_visible(False)
-            self.albums_panel.set_visible(False)
             if not self.p.locallib.tracks:
-                self.say("lokale musik: noch nichts eingelesen – einstellungen (,) → lokale musik")
+                self.say("lokale musik: noch nichts eingelesen – einstellungen (,) → klang & qualität")
             self.show_results(self.p.locallib.search(q)[:100], kind, q, gen)
         elif hit and time.monotonic() - hit[0] < 600:
             self.show_results(hit[1], kind, q, gen)
         else:
-            self.results_panel.set_title(f"ergebnisse <span alpha='60%'>sucht „{esc(q)}“ …</span>", markup=True)
+            self.results_panel.set_visible(True)
+            self.results_panel.note.set_label(f"sucht „{q}“ …")
 
             def done(res):
                 if not isinstance(res, Exception):
@@ -173,32 +170,27 @@ class SearchMixin:
                         self.search_cache.pop(next(iter(self.search_cache)))
                 self.show_results(res, kind, q, gen)
             tui.background(self.p.music.search, q, kind, done=done)
-        # bester Treffer (eigene Anfrage, parallel) – nur bei „songs“, dort sucht man meist nach etwas Bestimmtem
-        if kind == "songs":
-            th = self.top_cache.get(q.lower())
-            if th and time.monotonic() - th[0] < 600:
-                self.show_top(th[1], q, gen)
-            else:
-                def top_done(res):
-                    if not isinstance(res, Exception):
-                        self.top_cache[q.lower()] = (time.monotonic(), res)
-                    self.show_top(res, q, gen)
-                tui.background(self.p.music.top_result, q, done=top_done)
-            ah = self.album_cache.get(q.lower())
-            if ah and time.monotonic() - ah[0] < 600:
-                self.show_albums(ah[1], gen)
-            else:
-                def alb_done(res):
-                    if not isinstance(res, Exception):
-                        self.album_cache[q.lower()] = (time.monotonic(), res)
-                    self.show_albums(res, gen)
-                tui.background(self.p.music.search_albums, q, done=alb_done)
-        else:
-            self.top_panel.set_visible(False)
-            self.albums_panel.set_visible(False)
+        # bester Treffer und Alben (eigene Anfragen, parallel) – nur bei „songs“, dort sucht man meist nach etwas Bestimmtem
+        if kind != "songs":
+            return
+        self.top_panel.set_visible(False)
+        for w in (self.all_songs, self.all_side):
+            tui.clear(w)
+        for cache, fn, show in ((self.top_cache, self.p.music.top_result, lambda r: self.show_top(r, q, gen)),
+                                (self.album_cache, self.p.music.search_albums, lambda r: self.show_albums(r, gen))):
+            old = cache.get(q.lower())
+            if old and time.monotonic() - old[0] < 600:
+                show(old[1])
+                continue
+
+            def got(res, cache=cache, show=show):
+                if not isinstance(res, Exception):
+                    cache[q.lower()] = (time.monotonic(), res)
+                show(res)
+            tui.background(fn, q, done=got)
 
     # ---------- „alles“: wahrscheinlichster Treffer + Kästen je Art ----------
-    FOLD, MAXROWS = 5, 15
+    FOLD, MAXROWS = {"song": 7, "artist": 1}, 20
 
     def search_all(self, q, gen):
         m = self.p.music
@@ -223,9 +215,9 @@ class SearchMixin:
             if not isinstance(res, Exception):
                 self.search_cache[(q.lower(), "alles")] = (time.monotonic(), res)
             self.show_all(res, q, gen)
-        self.all_box.set_visible(True)
-        tui.clear(self.all_box)
-        self.all_box.append(label(f"sucht „{q}“ …", "dim", xalign=0))
+        if not self.all_box.get_visible():       # beim Weitertippen bleiben die alten Treffer stehen, bis neue da sind
+            self.s_note.set_label(f"sucht „{q}“ …")
+            self.s_note.set_visible(True)
         tui.background(work, done=done)
 
     @staticmethod
@@ -235,10 +227,13 @@ class SearchMixin:
     def show_all(self, res, q, gen):
         if gen != self.search_gen:
             return
-        tui.clear(self.all_box)
+        self.s_note.set_visible(False)
+        for w in (self.all_songs, self.all_side):
+            tui.clear(w)
+        self.top_panel.set_visible(False)
+        self.all_box.set_visible(not isinstance(res, Exception))
         if isinstance(res, Exception):
             self.say(f"suche: {engine.explain(res)}", error=True)
-            self.all_box.set_visible(False)
             return
         picks = dict(engine.setting("search_picks") or {})
         myplaylists.load()
@@ -270,8 +265,7 @@ class SearchMixin:
                 ident = r.get("videoId") or r.get("browseId") or ""
                 cands.append((searchrank.score(q, kind, name, sub, i, ident, st), kind, r))
         if not cands:
-            self.all_box.append(label("nichts gefunden", "empty", xalign=0.5))
-            self.all_box.set_visible(True)
+            self.all_songs.append(label("nichts gefunden", "empty"))
             return
         cands.sort(key=lambda c: -c[0])
         top = next((c for c in cands if c[1] != "podcast"), cands[0])
@@ -284,37 +278,43 @@ class SearchMixin:
         for _s, kind, _r in cands:
             if kind not in order:
                 order.append(kind)
-        titles = {"song": "󰝚 titel", "album": "󰀥 alben", "artist": "󰠃 künstler", "playlist": "󰲸 playlists", "podcast": "󰦖 podcasts"}
+        titles = {"song": "songs", "album": "alben", "artist": "künstler·innen", "playlist": "playlists", "podcast": "podcasts"}
         for kind in order:
             rows = [r for r in res.get(kind, []) if (r.get("videoId") or r.get("browseId")) != topid]
             if kind == "song":              # bekannte Titel (gehört / neulich gesucht) zuerst, sonst Reihenfolge von YouTube
                 rows = sorted(rows, key=lambda r: -searchrank.favor("song", r.get("videoId"), st))
-            rows = rows[:self.MAXROWS]
-            if not rows:
-                continue
-            widgets = self._all_rows(kind, rows)
-            panel = tui.Panel()
-            panel.set_title(f"{titles[kind]} <span alpha='60%'>{len(widgets)}</span>", markup=True)
-            col = vbox(spacing=0)
-            for w in widgets[:self.FOLD]:
-                col.append(w)
-            if len(widgets) > self.FOLD:
-                extra = vbox(spacing=0)
-                for w in widgets[self.FOLD:]:
-                    extra.append(w)
-                rev = Gtk.Revealer(transition_type=Gtk.RevealerTransitionType.SLIDE_DOWN, transition_duration=220, child=extra)
-                btn = tui.Button(f"mehr ({len(widgets) - self.FOLD})", None)
+            widgets = self._all_rows(kind, rows[:self.MAXROWS])
+            if widgets:
+                self._fold(self.all_songs if kind == "song" else self.all_side, titles[kind], widgets, self.FOLD.get(kind, 2), kind == "song")
+        loc = self.p.locallib.search(q)[:self.MAXROWS] if engine.setting("local") else []
+        if loc:
+            rows = []
+            for t in loc:
+                r = coll_row("󰉋", t["title"], t["artist"] or "󰉋 lokale datei", lambda t=t: self.p.play_now(t))
+                self.songs.attach(r, t)
+                rows.append(r)
+            self._fold(self.all_side, "lokal", rows, 2)
 
-                def toggle(rev=rev, btn=btn, n=len(widgets) - self.FOLD):
-                    on = not rev.get_reveal_child()
-                    rev.set_reveal_child(on)
-                    btn.set_label("weniger" if on else f"mehr ({n})")
-                btn.connect("clicked", lambda *_: toggle())
-                col.append(rev)
-                col.append(hbox(btn, spacing=8))
-            panel.body.append(col)
-            self.all_box.append(panel)
-        self.all_box.set_visible(True)
+    @staticmethod
+    def _fold(box, title, widgets, n, table=False):
+        """Abschnitt mit den ersten n Zeilen; „mehr“ klappt den Rest auf."""
+        sec = Sec(title, spacing=0 if table else 4)
+        if table:
+            sec.body.append(track_head())
+        for w in widgets[:n]:
+            sec.body.append(w)
+        rest = widgets[n:]
+        if rest:
+            extra = vbox(*rest, spacing=0 if table else 4, visible=False)
+            sec.body.append(extra)
+            more = btn(f"mehr ({len(rest)})", None, "q")
+
+            def toggle(*_):
+                extra.set_visible(not extra.get_visible())
+                more.set_label("weniger" if extra.get_visible() else f"mehr ({len(rest)})")
+            more.connect("clicked", toggle)
+            sec.acts.append(more)
+        box.append(sec)
 
     def _all_rows(self, kind, rows):
         out = []
@@ -322,179 +322,126 @@ class SearchMixin:
             tracks = [t for t in map(engine.track, rows) if t]
             return [self.song_row(t, tracks) for t in tracks]
         for a in rows:
-            ars = [x for x in a.get("artists") or [] if x.get("name")]
-            artist = (", ".join(x["name"] for x in ars), next((x.get("id") for x in ars if x.get("id")), None))
+            thumb = engine.pic_of(a)
+            who = self._names(a)
             if kind == "album" and a.get("browseId"):
-                row = coll_row("󰀥", a.get("title", "?"), str(a.get("year") or ""),
-                               lambda b=a["browseId"]: self.open_detail("album", b), artist=artist)
+                row = coll_row("󰀥", a.get("title", "?"), " · ".join(x for x in (who, str(a.get("year") or "")) if x), lambda b=a["browseId"]: self.open_detail("album", b), thumb=thumb)
                 self.songs.attach_album(row, a)
             elif kind == "artist" and a.get("browseId"):
-                row = coll_row("󰠃", a.get("artist", "?"), a.get("subscribers") or "", lambda b=a["browseId"]: self.open_detail("artist", b))
+                n = a.get("subscribers") or ""
+                row = coll_row("󰠃", a.get("artist", "?"), f"{n} abos" if n else "künstler·in", lambda b=a["browseId"]: self.open_detail("artist", b), thumb=thumb, round_=True)
             elif kind == "playlist" and a.get("browseId"):
-                row = coll_row("󰲸", a.get("title", "?"), f"{a.get('author', '')} · {a.get('itemCount', '')}",
-                               lambda b=a["browseId"]: self.open_detail("playlist", b[2:] if b.startswith("VL") else b))
+                au, n = a.get("author"), a.get("itemCount")
+                au = au.get("name", "") if isinstance(au, dict) else str(au or "")
+                row = coll_row("󰲸", a.get("title", "?"), " · ".join(x for x in ("󰲸 deine" if au == "deine playlist" else au, f"{n} titel" if n else "") if x),
+                               lambda b=a["browseId"]: self.open_detail("playlist", b[2:] if b.startswith("VL") else b), thumb=thumb)
             elif kind == "podcast" and (a.get("browseId") or a.get("playlistId")):
                 au = a.get("author")
                 row = coll_row("󰦖", a.get("title", "?"), au.get("name", "") if isinstance(au, dict) else str(au or ""),
-                               lambda b=(a.get("browseId") or a.get("playlistId")): self.open_detail("podcast", b))
+                               lambda b=(a.get("browseId") or a.get("playlistId")): self.open_detail("podcast", b), thumb=thumb)
             else:
                 continue
             out.append(row)
         return out
 
     def show_albums(self, res, gen):
-        if gen != self.search_gen:
+        if gen != self.search_gen or isinstance(res, Exception) or not res:
             return
-        tui.clear(self.albums_box)
-        if isinstance(res, Exception) or not res:
-            self.albums_panel.set_visible(False)
-            return
-        for a in res:
-            if not a.get("browseId"):
-                continue
-            ars = [x for x in a.get("artists") or [] if x.get("name")]
-            row = coll_row("󰀥", a.get("title", "?"), " · ".join(x for x in (a.get("type"), str(a.get("year") or "")) if x),
-                           lambda b=a["browseId"]: self.open_detail("album", b),
-                           artist=(", ".join(x["name"] for x in ars), next((x.get("id") for x in ars if x.get("id")), None)))
-            self.songs.attach_album(row, a)
-            head = row.get_first_child().get_child()
-            head.prepend(label("ALBUM", "album-badge"))
-            self.albums_box.append(row)
-        self.albums_panel.set_visible(self.albums_box.get_first_child() is not None)
+        rows = self._all_rows("album", res)
+        if rows:
+            self._fold(self.all_side, "alben", rows, 3)
+            self.all_box.set_visible(True)
 
     def show_top(self, r, q, gen):
         if gen != self.search_gen:
             return
         tui.clear(self.top_box)
+        self.top_panel.set_visible(False)
         if not r or isinstance(r, Exception):
-            self.top_panel.set_visible(False)
             return
-        rtype = (r.get("resultType") or "").lower()
-        arts = ", ".join(a["name"] for a in r.get("artists") or [] if a.get("name"))
-        thumbs = r.get("thumbnails") or []
-        cover = Cover(20, 10)
-        cover.show(thumbs[-1]["url"] if thumbs else None)
-        acts = hbox(spacing=8)
+        rtype, bid = (r.get("resultType") or "").lower(), r.get("browseId")
+        arts, t, notes = self._names(r), None, []
         if rtype in ("song", "video") and r.get("videoId"):
             t = engine.track(r)
-            title, kind_txt, sub = t["title"], "titel" if rtype == "song" else "video", arts or t["artist"]
-            play = lambda: (self.p.play_now(t), self.p.start_radio(t) if self.p.autoplay else None)
-            acts.append(tui.Button("󰐊 abspielen", play))
-            acts.append(tui.Button("» als nächstes", lambda: (self.p.add(t, next_=True), self.say(f"» {t['title']}"))))
-            acts.append(tui.Button("+", lambda: (self.p.add(t), self.say(f"+ {t['title']}")), tooltip="anhängen"))
-            acts.append(tui.Button("󰐒", lambda: self.songs.picker(acts, [t]), tooltip="zu playlist hinzufügen"))
-            open_fn = play
-        elif rtype == "artist" and r.get("browseId"):
-            title, kind_txt, sub = r.get("artist") or arts or "?", "künstler", r.get("subscribers") or ""
-            if sub:
-                sub = f"{sub} abonnenten"
-            open_fn = lambda b=r["browseId"]: self.open_detail("artist", b)
-            acts.append(tui.Button("󰠃 öffnen", open_fn))
-            t = None
-        elif rtype == "album" and r.get("browseId"):
-            title, kind_txt, sub = r.get("title") or "?", "album", arts
-            open_fn = lambda b=r["browseId"]: self.open_detail("album", b)
-            acts.append(tui.Button("󰀥 öffnen", open_fn))
-            t = None
-        elif rtype == "playlist" and r.get("browseId"):
-            b = r["browseId"]
-            title, kind_txt, sub = r.get("title") or "?", "playlist", r.get("author") or arts
-            open_fn = lambda b=b: self.open_detail("playlist", b[2:] if b.startswith("VL") else b)
-            acts.append(tui.Button("󰲸 öffnen", open_fn))
-            t = None
+            title, sub = t["title"], ["song" if rtype == "song" else "video", arts or t["artist"], t.get("album"), fmt(t["duration"]) if t.get("duration") else ""]
+            open_fn = lambda: (self._note_pick(t), self.p.play_now(t), self.p.start_radio(t) if self.p.autoplay else None)
+            add = btn("󰐒", None, tip="zu playlist")
+            add.connect("clicked", lambda *_: self.songs.picker(add, [t]))
+            acts = [btn("󰐊 abspielen", open_fn, "on"), btn("» danach", lambda: (self.p.add(t, next_=True), self.say(f"» {t['title']}")), tip="als nächstes"),
+                    btn("+", lambda: (self.p.add(t), self.say(f"+ {t['title']}")), tip="anhängen"), add]
+            n = sum(1 for x in self.p.stats.rows if x[1] == t["videoId"])
+            lists = (myplaylists.by_id.get(t["videoId"]) or {}).get("l") or []
+            notes = [f"󰋚 schon {n}× gehört" if n else "", f"󰲸 in „{lists[0]}“" + (f" und {len(lists) - 1} weiteren" if len(lists) > 1 else "") if lists else ""]
+        elif rtype in ("artist", "album", "playlist") and bid:
+            title = (r.get("artist") if rtype == "artist" else r.get("title")) or arts or "?"
+            sub = [{"artist": "künstler·in"}.get(rtype, rtype), f"{r['subscribers']} abos" if r.get("subscribers") else "", "" if rtype == "artist" else arts, str(r.get("year") or "")]
+            ident = bid[2:] if rtype == "playlist" and bid.startswith("VL") else bid
+            open_fn = lambda: self.open_detail(rtype, ident)
+            acts = [btn("öffnen", open_fn, "on")]
+            if rtype != "artist":
+                acts.append(btn("󰐊 abspielen", lambda: tui.background(getattr(self.p.music, rtype), ident, done=lambda x: self.say("ließ sich nicht laden", error=True)
+                                                                      if isinstance(x, Exception) else self.p.play_tracks(x[1], src=(rtype, title)))))
         else:
-            self.top_panel.set_visible(False)
             return
-        tl = label(title, "top-title", ellipsize=True)
-        head = Gtk.Button(hexpand=True)
-        head.add_css_class("rowhead")
-        subw = label(sub, "top-sub", ellipsize=True)
-        if rtype in ("song", "video", "album") and arts:
-            ars = [a for a in r.get("artists") or [] if a.get("name")]
-            subw = artist_link(arts, next((a.get("id") for a in ars if a.get("id")), None), "top-sub", 40)
-            subw.set_halign(Gtk.Align.START)
-        link = isinstance(subw, Gtk.Button)       # Künstler-Link nicht in den Knopf schachteln (bekäme keinen Klick)
-        head.set_child(vbox(label(kind_txt, "top-kind"), tl, None if link else subw, spacing=2))
-        head.connect("clicked", lambda *_: open_fn())
-        card = hbox(cover, vbox(head, subw if link else None, acts, spacing=6, hexpand=True,
-                                valign=Gtk.Align.CENTER), spacing=14)
-        card.add_css_class("top-card")
+        pic = cls(Gtk.Button(focus_on_click=False, valign=Gtk.Align.CENTER, child=Pic(132, engine.pic_of(r), "󰝚", rtype == "artist")), "plain")
+        pic.connect("clicked", lambda *_: open_fn())
+        ars = [a for a in r.get("artists") or [] if a.get("name")]
+        line = label(" · ".join(x for x in sub if x), "m", ellipsize=True)
+        if arts and rtype != "artist":              # Künstler·in bleibt ein eigener Link
+            line = artist_link(" · ".join(x for x in sub if x), next((a.get("id") for a in ars if a.get("id")), None), "m", 60)
+            line.set_halign(Gtk.Align.START)
+        note = "   ".join(x for x in notes if x)
+        text = vbox(label(title, "top-title", ellipsize=True), line, label(note, "m", "sm", ellipsize=True) if note else None, hbox(*acts, spacing=6), spacing=5,
+                    hexpand=True, valign=Gtk.Align.CENTER)
+        card = cls(hbox(pic, text, spacing=18), "box")
         if t is not None:
             self.songs.attach(card, t)
         self.top_box.append(card)
         self.top_panel.set_visible(True)
+        self.all_box.set_visible(True)
 
     def show_results(self, res, kind, q, gen=None):
         if gen is not None and gen != self.search_gen:
             return                          # inzwischen weitergetippt
+        box, sec = self.results, self.results_panel
         if isinstance(res, Exception):
             self.say(f"suche: {engine.explain(res)}", error=True)
-            self.results_panel.set_title("ergebnisse")
+            sec.note.set_label("")
             return
         self.shown_q = (q, kind)
-        tui.clear(self.results)
-        self.results_panel.set_visible(True)
-        self.results_panel.set_title(f"ergebnisse <span alpha='60%'>{esc(kind)} · {len(res)}</span>", markup=True)
+        tui.clear(box)
+        sec.set_visible(True)
+        sec.set_title("meine musik" if kind == "meine" else kind)
+
+        def table(tracks):
+            box.append(track_head())
+            for t in tracks:
+                box.append(self.song_row(t, tracks))
+        n = len(res)
         if kind == "meine":
             n = len(res["playlists"]) + len(res["tracks"]) + len(res["local"])
-            self.results_panel.set_title(f"ergebnisse <span alpha='60%'>meine musik · {n}</span>", markup=True)
-
-            def head(txt):
-                h = label(txt, "accent", xalign=0)
-                h.set_margin_top(8)
-                self.results.append(h)
             if res["playlists"]:
-                head("playlists")
+                box.append(label("playlists", "m", "sm"))
                 for pl in res["playlists"]:
-                    self.results.append(coll_row("󰲸", pl["title"], str(pl["count"] or ""),
-                                                 lambda i=pl["id"]: self.open_detail("playlist", i)))
+                    box.append(coll_row("󰲸", pl["title"], f"{pl['count']} titel" if pl.get("count") else "", lambda i=pl["id"]: self.open_detail("playlist", i), thumb=pl.get("thumb")))
             if res["tracks"]:
-                head("gehört / gemerkt")
-                for t in res["tracks"]:
-                    self.results.append(self.song_row(t, res["tracks"]))
+                table(res["tracks"])
             if res["local"]:
-                head("lokale musik")
-                for t in res["local"]:
-                    self.results.append(self.song_row(t, res["local"]))
+                box.append(label("lokale musik", "m", "sm"))
+                table(res["local"])
             if not n:
-                self.results.append(label("nichts gefunden – „meine“ sucht in verlauf, bibliothek, offline "
-                                          "und lokalen dateien", "empty", xalign=0.5, wrap=True))
-            return
-        if kind == "lokal":
-            for t in res:
-                self.results.append(self.song_row(t, res))
+                box.append(label("nichts gefunden. „meine“ sucht in verlauf, bibliothek, offline und lokalen dateien", "empty", wrap=True))
+        elif kind == "lokal":
+            table(res)
         elif kind in ("songs", "videos"):
-            tracks = [t for t in map(engine.track, res) if t]
-            for t in tracks:
-                self.results.append(self.song_row(t, tracks))
-        elif kind == "alben":
-            for a in res:
-                ars = [x for x in a.get("artists") or [] if x.get("name")]
-                self.results.append(row := coll_row("󰀥", a.get("title", "?"), str(a.get("year") or ""),
-                                             lambda b=a["browseId"]: self.open_detail("album", b),
-                                             artist=(", ".join(x["name"] for x in ars),
-                                                     next((x.get("id") for x in ars if x.get("id")), None))))
-                self.songs.attach_album(row, a)
-        elif kind == "playlists":
-            for pl in res:
-                self.results.append(coll_row("󰲸", pl.get("title", "?"),
-                                             f"{pl.get('author', '')} · {pl.get('itemCount', '')}",
-                                             lambda b=pl["browseId"]: self.open_detail(
-                                                 "playlist", b[2:] if b.startswith("VL") else b)))
-        elif kind == "künstler":
-            for a in res:
-                self.results.append(coll_row("󰠃", a.get("artist", "?"), "",
-                                             lambda b=a["browseId"]: self.open_detail("artist", b)))
-        elif kind == "podcasts":
-            for a in res:
-                pid = a.get("browseId") or a.get("playlistId")
-                if pid:
-                    au = a.get("author")
-                    self.results.append(coll_row("󰦖", a.get("title", "?"),
-                                                 au.get("name", "") if isinstance(au, dict) else str(au or ""),
-                                                 lambda b=pid: self.open_detail("podcast", b)))
-        if not res:
-            self.results.append(label("nichts gefunden", "empty", xalign=0.5))
+            table([t for t in map(engine.track, res) if t])
+        else:
+            for w in self._all_rows({"alben": "album", "playlists": "playlist", "künstler": "artist", "podcasts": "podcast"}[kind], res):
+                box.append(w)
+        sec.note.set_label(f"{n} treffer")
+        if not n and kind != "meine":
+            tui.clear(box)
+            box.append(label("nichts gefunden", "empty"))
 
     def search_mine(self, q, cap=40):
         """Ohne Netz: Titel, die ich gehört oder gemerkt habe, meine Playlists und lokale Dateien."""
@@ -535,9 +482,6 @@ class SearchMixin:
     def song_row(self, t, context):
         st = getattr(self, "_rank_st", None)
         return track_row(t, lambda: (self._note_pick(t), self.p.play_now(t), self.p.start_radio(t) if self.p.autoplay else None),
-                         [("+", "An Warteschlange anhängen", lambda: (self.p.add(t), self.say(f"+ {t['title']}"))),
-                          ("»", "Als nächstes spielen", lambda: (self.p.add(t, next_=True),
-                                                                 self.say(f"» {t['title']}"))),
-                          ("󰐒", "Zu Playlist hinzufügen", lambda b: self.songs.picker(b, [t]), True),
-                          ("󰐹", "Radio zu diesem Titel", lambda: self.p.start_radio(t))],
+                         [("+", "anhängen", lambda: (self.p.add(t), self.say(f"+ {t['title']}"))),
+                          ("»", "als nächstes", lambda: (self.p.add(t, next_=True), self.say(f"» {t['title']}")))],
                          menus=self.songs, known=searchrank.mark(t.get("videoId"), st) if st else "")

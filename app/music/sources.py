@@ -5,7 +5,7 @@ import os, json, subprocess, threading
 
 import tui
 from tui import Gio, GLib, Gtk
-from tui import label, hbox, vbox
+from tui import label, hbox
 
 OWN = "musicalist"
 ICONS = {"zen": "󰈹", "firefox": "", "chromium": "", "chrome": "", "helium": "", "spotify": "",
@@ -177,11 +177,11 @@ class SourceList(Gtk.Box):
         if it["bus"]:
             bus = it["bus"]
             pp = tui.Button("󰏤" if it["playing"] else "󰐊", lambda: control(bus, "PlayPause"),
-                            tooltip="Pause/Weiter")
+                            tooltip="pause / weiter")
             pp.add_css_class("mini")
             r.append(pp)
             if it["can_next"]:
-                nx = tui.Button("󰒭", lambda: control(bus, "Next"), tooltip="Nächster Titel")
+                nx = tui.Button("󰒭", lambda: control(bus, "Next"), tooltip="nächster titel")
                 nx.add_css_class("mini")
                 r.append(nx)
             if it["can_raise"]:

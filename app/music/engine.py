@@ -92,10 +92,10 @@ def sammlung_has(kind, ident):
     return any(x.get("kind") == kind and x.get("id") == ident for x in sammlung())
 
 
-def sammlung_set(kind, ident, title, sub, on):
+def sammlung_set(kind, ident, title, sub, on, thumb=""):
     l = [x for x in sammlung() if not (x.get("kind") == kind and x.get("id") == ident)]
     if on:
-        l.insert(0, {"kind": kind, "id": ident, "title": title, "sub": sub})
+        l.insert(0, {"kind": kind, "id": ident, "title": title, "sub": sub, **({"thumb": thumb} if thumb else {})})
     set_setting("sammlung", l)
 
 
@@ -691,6 +691,11 @@ def plays_de(s):
     return f"{m.group(1).replace('.', ',')}{unit} aufrufe"
 
 
+def pic_of(d):
+    """Größtes Bild eines ytmusicapi-Eintrags („“ = keins)."""
+    return ((d.get("thumbnails") or [{}])[-1] or {}).get("url") or ""
+
+
 class Music:
     """Dünne Hülle um ytmusicapi (alle Aufrufe blockieren – nur aus Threads benutzen)."""
 
@@ -852,7 +857,7 @@ class Music:
 
     def subscriptions(self):
         return [{"id": r.get("browseId") or r.get("channelId"), "title": r.get("artist") or "?",
-                 "sub": str(r.get("subscribers") or "")}
+                 "sub": str(r.get("subscribers") or ""), "thumb": pic_of(r)}
                 for r in self.yt.get_library_subscriptions(limit=100) if r.get("browseId") or r.get("channelId")]
 
     def new_releases(self, limit_artists=25):
@@ -871,12 +876,12 @@ class Music:
                 for r in (d.get(key) or {}).get("results", []):
                     if r.get("browseId"):
                         out.append({"id": r["browseId"], "title": r.get("title") or "?", "artist": a["title"],
-                                    "year": str(r.get("year") or "0")})
+                                    "year": str(r.get("year") or "0"), "thumb": pic_of(r)})
             return out
         with ThreadPoolExecutor(5) as ex:
             rows = [r for part in ex.map(one, subs) for r in part]
         rows.sort(key=lambda r: r["year"], reverse=True)
-        return [{"id": r["id"], "title": r["title"], "sub": f"{r['artist']} · {r['year']}"} for r in rows[:30]]
+        return [{"id": r["id"], "title": r["title"], "sub": f"{r['artist']} · {r['year']}", "thumb": r["thumb"]} for r in rows[:30]]
 
     # ----- Podcasts -----
     def podcast(self, pid):
@@ -897,7 +902,7 @@ class Music:
     def podcast_library(self):
         return [{"id": r.get("podcastId") or r.get("browseId"), "title": r.get("title") or "?",
                  "sub": (r.get("author") or {}).get("name", "") if isinstance(r.get("author"), dict)
-                 else str(r.get("author") or "")}
+                 else str(r.get("author") or ""), "thumb": pic_of(r)}
                 for r in self.yt.get_library_podcasts(limit=50) if r.get("podcastId") or r.get("browseId")]
 
     def playlist(self, pid):
@@ -920,26 +925,19 @@ class Music:
         return d.get("title", ""), out
 
     def artist(self, cid):
-        """Künstlerseite: Name, Abonnenten, Top-Titel, Alben, Singles, ähnliche Künstler."""
+        """Künstlerseite: Name, Abonnenten, Top-Titel (Aufrufe reicht die Seite per play_counts nach), Alben, Singles, ähnliche Künstler."""
         d = self.yt.get_artist(cid)
         songs = d.get("songs") or {}
         tracks = [t for t in map(track, songs.get("results", [])) if t]
-        if songs.get("browseId"):
-            try:
-                plays = self.play_counts(songs["browseId"], pages=1)       # Aufrufe stehen nur in der Playlist, nicht im Regal
-                for t in tracks:
-                    t["plays"] = plays.get(t["videoId"], "")
-            except Exception:  # noqa: BLE001 – ohne Aufrufe bleibt die Seite vollständig
-                pass
-
         def coll(key):
             return [{"id": r.get("browseId"), "title": r.get("title") or "?",
-                     "sub": str(r.get("year") or r.get("subscribers") or "")}
+                     "sub": str(r.get("year") or r.get("subscribers") or ""), "thumb": pic_of(r)}
                     for r in (d.get(key) or {}).get("results", []) if r.get("browseId")]
         return {"name": d.get("name", ""), "subscribers": d.get("subscribers") or "", "tracks": tracks,
                 "all_songs": songs.get("browseId"), "albums": coll("albums"), "singles": coll("singles"),
                 "related": coll("related"), "radio": d.get("radioId"), "shuffle": d.get("shuffleId"),
-                "channelId": d.get("channelId"), "subscribed": bool(d.get("subscribed"))}
+                "channelId": d.get("channelId"), "subscribed": bool(d.get("subscribed")), "thumb": pic_of(d),
+                "videos": [t for t in map(track, (d.get("videos") or {}).get("results", [])) if t]}
 
     def play_counts(self, pid, pages=20):
         """videoId → „1,2 Mrd. Wiedergaben“ aus der Playlist-Antwort (ytmusicapi reicht das Feld nicht durch)."""
@@ -1034,14 +1032,6 @@ class Music:
                 chips.append((name, p))
         return [s for s in shelves if s.get("contents")], chips
 
-    def quick_picks(self):
-        """Schnellauswahl der Startseite (geht auch ohne Anmeldung): Liste von Titeln."""
-        shelves = self.yt.get_home(limit=4)
-        pick = next((sh for sh in shelves if "quick" in (sh.get("title") or "").lower() or "schnell" in (sh.get("title") or "").lower()), None)
-        if pick is None:
-            pick = next((sh for sh in shelves if any(isinstance(c, dict) and c.get("videoId") for c in sh.get("contents", []))), None)
-        return [t for t in map(track, (pick or {}).get("contents", [])) if t]
-
     def artist_id(self, name, vid=None):
         """Künstler-ID für Titel ohne gespeicherte ID: erst aus dem Titel selbst (sicher), sonst Suche
         OHNE Autokorrektur (sonst „martn“ → Martin Garrix), exakter Name zuerst."""
@@ -1108,7 +1098,7 @@ class Music:
 
     def library(self):
         pls = self.yt.get_library_playlists(limit=100)
-        res = [{"id": p["playlistId"], "title": p["title"], "count": p.get("count", "")} for p in pls]
+        res = [{"id": p["playlistId"], "title": p["title"], "count": p.get("count", ""), "thumb": pic_of(p)} for p in pls]
         try:
             with open(self.LIB_CACHE, "w", encoding="utf-8") as f:
                 json.dump(res, f, ensure_ascii=False)
@@ -1160,7 +1150,7 @@ class Music:
         self.yt.rate_playlist(str(pid).removeprefix("VL"), "LIKE" if on else "INDIFFERENT")
 
     def library_albums(self):
-        return [{"id": a.get("browseId"), "title": a.get("title", ""), "sub": ", ".join(x.get("name", "") for x in a.get("artists") or [])}
+        return [{"id": a.get("browseId"), "title": a.get("title", ""), "sub": ", ".join(x.get("name", "") for x in a.get("artists") or []), "thumb": pic_of(a)}
                 for a in self.yt.get_library_albums(limit=100) if a.get("browseId")]
 
     # ----- Info (Veröffentlichung u. a.) -----

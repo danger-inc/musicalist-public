@@ -1,11 +1,10 @@
 # musicalist – Songtexte (Teil von MusicWindow, siehe ui.py). Methoden greifen auf self (das Hauptfenster) zu.
 
-from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Graphene, Gtk, Pango, PangoCairo
+from gi.repository import Gdk, GLib, Graphene, Gtk, Pango, PangoCairo
 
 import tui
-from tui import label, hbox, vbox, esc
-from engine import fmt
-from rows import track_row, coll_row, artist_link
+from tui import label, hbox, vbox
+from parts import Bar, Pic, btn, grow
 
 
 def _eco():
@@ -22,16 +21,13 @@ class LyricsMixin:
 
     # ---------- Songtext ----------
     def build_lyrics(self):
-        # Songtext mittig gesetzt; die aktuelle Zeile wird weich in die Fenstermitte gescrollt.
-        # Ober-/Unterkante bekommen je eine halbe Fensterhöhe Luft, damit auch Zeile 1 und die
-        # letzte Zeile in die Mitte können.
-        self.lyr_top = Gtk.Box()
-        self.lyr_bottom = Gtk.Box()
-        self.lyr_box = vbox(spacing=2)
-        self.lyr_src = label("", "dim", xalign=0.5)
-        inner = vbox(self.lyr_top, self.lyr_box, self.lyr_src, self.lyr_bottom, spacing=0)
-        self.lyr_inner = inner
-        self.lyr_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, child=inner, vexpand=True)
+        """Ansicht „text“: aktuelle Zeile wird weich in die Mitte gescrollt. Ober-/Unterkante bekommen je eine halbe Höhe Luft,
+        damit auch Zeile 1 und die letzte Zeile in die Mitte können."""
+        self.lyr_top, self.lyr_bottom = Gtk.Box(), Gtk.Box()
+        self.lyr_box = vbox(spacing=0)
+        self.lyr_src = label("", "m", "sm", wrap=True)
+        self.lyr_inner = vbox(self.lyr_top, self.lyr_box, self.lyr_bottom, spacing=0)
+        self.lyr_scroll = Gtk.ScrolledWindow(hscrollbar_policy=Gtk.PolicyType.NEVER, child=self.lyr_inner, vexpand=True)
         self.lyr_scroll.add_css_class("lyrics")
         sc = Gtk.EventControllerScroll(flags=Gtk.EventControllerScrollFlags.VERTICAL)
         sc.connect("scroll", self._lyr_user_scroll)
@@ -41,9 +37,12 @@ class LyricsMixin:
         self._lyr_cur = None
         self.lyr_synced = False
         self.lyr_offset = 0.0
-        bar = hbox(label("", hexpand=True), tui.Button("󰍬 karaoke", self.karaoke, tooltip="Karaoke: ganzer Bildschirm, aktuelle Zeile füllt sich (k)"), spacing=8)
-        bar.set_margin_top(4)
-        self.add_page("lyrics", vbox(bar, self.lyr_scroll, spacing=0), scroll=False)
+        self.lyr_off_lbl = label("0,00 s", "m")
+        self.lyr_shift = hbox(btn("[", lambda: self.shift_lyrics(-0.25), tip="text früher ( [ )"), self.lyr_off_lbl,
+                              btn("]", lambda: self.shift_lyrics(0.25), tip="text später ( ] )"), spacing=6)
+        self.kara_btn = btn("󰍬 karaoke  k", self.karaoke, tip="ganzer bildschirm, die aktuelle zeile füllt sich")
+        self.lyr_src.set_margin_bottom(14)
+        self.add_view("lyrics", vbox(hbox(self.kara_btn, grow(), self.lyr_shift, spacing=6), self.lyr_scroll, self.lyr_src, spacing=10), scroll=False)
 
     def karaoke(self):
         """Karaoke-Fenster (Vollbild): aktuelle Zeile groß, füllt sich bis zur nächsten Zeile in der Akzentfarbe;
@@ -58,15 +57,36 @@ class LyricsMixin:
         win = Gtk.Window(title="musicalist · karaoke", transient_for=self)
         win.add_css_class("karaoke")
         da = Gtk.DrawingArea(hexpand=True, vexpand=True)
-        win.set_child(da)
+        bar = Bar(1000, self.on_seek, thick=8, scroll="h", focus_line=False)
+        pic, tl, ar = Pic(64), label("", "h", "kara-t", ellipsize=True), label("", "m", ellipsize=True)
+        off = label("[ ] versatz", "m")
+        head = hbox(pic, vbox(tl, ar, spacing=0, hexpand=True, valign=Gtk.Align.CENTER), off, btn("esc", lambda: win.close(), tip="karaoke beenden"), spacing=18)
+        root = vbox(head, da, bar, spacing=30)
+        for m, v in (("top", 60), ("bottom", 60), ("start", 110), ("end", 110)):
+            getattr(root, f"set_margin_{m}")(int(v * min(1, self.get_width() / 1200)))
+        for c in ("tui", "mus", "pb-window"):
+            win.add_css_class(c)
+        win.set_child(root)
+        seen = [None]
+
+        def tick():
+            """Kopf und Balken: nur bei Titelwechsel bzw. zweimal pro Sekunde."""
+            t, p = self.p.current or {}, self.p
+            if seen[0] != t.get("videoId"):
+                seen[0] = t.get("videoId")
+                pic.show(t.get("thumb"))
+                tl.set_label(t.get("title") or "")
+                ar.set_label(t.get("artist") or "")
+            off.set_label(f"versatz {self.lyr_offset:+.2f} s".replace(".", ",") if self.lyr_offset else "[ ] versatz")
+            bar.set_value(int(p.pos / p.dur * 1000) if p.dur else 0)
+            return getattr(self, "_kara", None) is win
 
         def draw(_a, cr, w, h):
             c = tui.colors()
-            bg, fg, ac = c.get("background"), c.get("foreground"), c.get("primary")
+            fg, ac = c.get("foreground"), c.get("primary")
             if (self.p.current or {}).get("videoId") != self.lyrics_vid:
                 self.load_lyrics()                 # Titelwechsel während Karaoke
-            cr.set_source_rgb(bg.red, bg.green, bg.blue)
-            cr.paint()
+            pad = 0
             lines = [(s, l.get_label()) for s, l in self.lyric_lines]
             pos = self.p.pos + 0.15 - getattr(self, "lyr_offset", 0.0)
             i = max([k for k, (s, _t) in enumerate(lines) if s is not None and s <= pos] or [-1])
@@ -77,45 +97,48 @@ class LyricsMixin:
             def text(t, size, y, col, alpha, bold=False, clip=None):
                 lay = PangoCairo.create_layout(cr)
                 lay.set_font_description(Pango.FontDescription.from_string(f"{tui.FONT} {'Bold ' if bold else ''}{int(size)}"))
-                lay.set_width(int((w - 80) * Pango.SCALE))
-                lay.set_alignment(Pango.Alignment.CENTER)
+                lay.set_width(int((w - 2 * pad) * Pango.SCALE))
                 lay.set_wrap(Pango.WrapMode.WORD_CHAR)
                 lay.set_text(t or "♪", -1)
                 tw, th = lay.get_pixel_size()
                 cr.save()
                 if clip is not None:      # nur der schon gesungene Teil (von links)
                     ink, _log = lay.get_pixel_extents()
-                    x0 = 40 + ink.x
+                    x0 = pad + ink.x
                     cr.rectangle(x0, y - 2, ink.width * clip, th + 4)
                     cr.clip()
                 cr.set_source_rgba(col.red, col.green, col.blue, alpha)
-                cr.move_to(40, y)
+                cr.move_to(pad, y)
                 PangoCairo.show_layout(cr, lay)
                 cr.restore()
                 return th
-            big = max(22, h / 14)
-            y = h / 2 - big
+            big = max(22, h / 15.6)                 # 92 px bei 1080
+            side = big / 2
+            y = h / 2 - big * 0.8
             if i > 0:
-                text(lines[i - 1][1], big * 0.55, y - big * 1.6, fg, 0.35)
+                y0 = y - side * 2.6
+                text(lines[i - 1][1], side, y0, fg, 0.6)
             line = cur[1] if cur else "♪ …"
-            th = text(line, big, y, fg, 0.4, True)
+            th = text(line, big, y, fg, 0.3, True)
             text(line, big, y, ac, 1.0, True, clip=frac)
-            yy = y + th + big * 0.5
+            yy = y + th + side
             for k in (1, 2):
                 if i + k < len(lines):
-                    yy += text(lines[i + k][1], big * (0.65 if k == 1 else 0.55), yy, fg, 0.7 if k == 1 else 0.4) + big * 0.3
-            t = self.p.current or {}
-            text(f"{t.get('title', '')} · {t.get('artist', '')}", 12, 24, fg, 0.5)
+                    yy += text(lines[i + k][1], side, yy, fg, 0.6 if k == 1 else 0.45) + side
         da.set_draw_func(draw)
         da.add_tick_callback(lambda w, _c: (w.queue_draw(), True)[1])
         click = Gtk.GestureClick()
         click.connect("released", lambda *_: win.close())
         da.add_controller(click)
         keys = Gtk.EventControllerKey()
-        keys.connect("key-pressed", lambda _c, kv, *_: (win.close(), True)[1] if kv in (Gdk.KEY_Escape, Gdk.KEY_k, Gdk.KEY_q) else False)
+        keys.connect("key-pressed", lambda _c, kv, *_: (win.close(), True)[1] if kv in (Gdk.KEY_Escape, Gdk.KEY_k, Gdk.KEY_q) else
+                     (self.shift_lyrics(-0.25 if kv == Gdk.KEY_bracketleft else 0.25), True)[1] if kv in (Gdk.KEY_bracketleft, Gdk.KEY_bracketright) else
+                     (self.p.toggle(), True)[1] if kv == Gdk.KEY_space else False)
         win.add_controller(keys)
         win.connect("close-request", lambda *_: (setattr(self, "_kara", None), False)[1])
         self._kara = win
+        tick()
+        GLib.timeout_add(500, tick)
         win.fullscreen()
         win.present()
 
@@ -126,7 +149,9 @@ class LyricsMixin:
     def lyr_message(self, text):
         tui.clear(self.lyr_box)
         self.lyric_lines = []
-        self.lyr_box.append(label(text, "empty", xalign=0.5))
+        self.lyr_box.append(label(text, "empty"))
+        for w in (self.lyr_shift, self.kara_btn):
+            w.set_visible(False)
 
     def load_lyrics(self):
         """Songtext des aktuellen Titels anzeigen. Geladen wird er schon beim Titelwechsel (engine.Lyrics.preload),
@@ -158,8 +183,12 @@ class LyricsMixin:
         lines = lyr if self.lyr_synced else [(None, x) for x in (lyr if isinstance(lyr, str) else
                                                                   "\n".join(x for _s, x in lyr)).splitlines()]
         for start, text in lines:
-            lbl = label(text or "♪", "lyric", xalign=0.5, wrap=True)
-            lbl.set_justify(Gtk.Justification.CENTER)
+            lbl = label(text or "♪", "lyric", wrap=True)
+            if self.lyr_synced:
+                lbl.set_cursor_from_name("pointer")
+                g = Gtk.GestureClick()
+                g.connect("released", lambda _g, _n, _x, _y, at=start: (setattr(self, "lyr_manual_until", 0), self.p.seek(max(0, at + self.lyr_offset))))
+                lbl.add_controller(g)
             if not self.lyr_synced:
                 lbl.add_css_class("plain")
             self.lyric_lines.append((start, lbl))
@@ -172,14 +201,11 @@ class LyricsMixin:
             GLib.idle_add(lambda: self.lyr_scroll.get_vadjustment().set_value(0) and False)
 
     def update_lyr_src(self):
-        # Quelle (lrclib …) wird bewusst nicht mehr angezeigt – nur Hinweise, die etwas zu tun geben
-        src = ""
-        if not self.lyr_synced:
-            src = "ohne zeitstempel – zum mitlesen scrollen"
-        elif self.lyr_offset:
-            src = f"versatz {self.lyr_offset:+.2f} s  ( [ ] )"
-        self.lyr_src.set_label(src)
-        self.lyr_src.set_visible(bool(src))
+        # Quelle (lrclib …) wird bewusst nicht angezeigt
+        self.lyr_src.set_label("zeile anklicken springt dorthin" if self.lyr_synced else "ohne zeitstempel, zum mitlesen scrollen")
+        self.lyr_shift.set_visible(self.lyr_synced)
+        self.kara_btn.set_visible(self.lyr_synced)
+        self.lyr_off_lbl.set_label(f"{self.lyr_offset:+.2f} s".replace(".", ",") if self.lyr_offset else "0,00 s")
 
     def shift_lyrics(self, d):
         if not self.lyr_synced or not self.lyric_lines:

@@ -1,7 +1,5 @@
 """Kronen sichtbar: Vitrine im Profil und die zwei Wochen-DJs auf der Startseite (wie ui/Crowns.kt am Handy)."""
-import urllib.parse
-
-from gi.repository import GLib, Gtk
+from gi.repository import Gtk
 
 import localmusic
 import tui
@@ -13,66 +11,60 @@ CATS = (("h", "󰔛", "hörzeit"), ("rep", "󰑖", "wiederholungen"), ("n", "�
         ("sn", "󰈸", "serie"))
 
 CSS = """
-button.cv-tile, button.dj-card { border-radius: 12px; box-shadow: none; color: @foreground; min-height: 0; }
-button.cv-tile { padding: 8px 4px; background-image: linear-gradient(alpha(@primary, 0.05), alpha(@primary, 0.03));
-    border: 1px solid alpha(@primary, 0.15); }
-button.cv-tile.won { background-image: linear-gradient(alpha(@primary, 0.34), alpha(@primary, 0.08)); border-color: alpha(@primary, 0.6); }
-button.cv-tile.sel { border: 2px solid @primary; }
-.cv-icon { font-size: 24px; color: alpha(@foreground, 0.25); }
-.won .cv-icon, .won .cv-n { color: @primary; }
-.cv-n { font-weight: bold; color: alpha(@foreground, 0.4); }
-.cv-name { font-size: 10px; }
-button.dj-card { padding: 12px; border: 1px solid alpha(@primary, 0.6); border-radius: 16px;
-    background-image: linear-gradient(135deg, alpha(@primary, 0.25), alpha(@primary, 0.06)); }
-button.dj-card.first { background-image: linear-gradient(135deg, alpha(@primary, 0.45), alpha(@primary, 0.06)); }
-button.dj-card:hover, button.cv-tile:hover { border-color: @primary; }
-.dj-kind { color: @primary; font-size: 10px; font-weight: bold; }
-.dj-name { font-size: 18px; font-weight: bold; }
+button.cv-tile { background: alpha(@foreground, 0.04); border: 1px solid transparent; border-radius: 6px; box-shadow: none; padding: 9px 11px; min-height: 40px; min-width: 0; color: @foreground; }
+button.cv-tile:hover, button.cv-tile.sel { border-color: @primary; }
+window.mus .cv-icon { font-size: 20px; color: alpha(@foreground, 0.3); }
+window.mus .won .cv-icon { color: @tertiary; }
 """
 
 
-def vitrine(account, cr, name=None):
-    """Ein Feld je Rubrik; gewonnene leuchten, Klick zeigt die Wochen. name: Vitrine einer Freund·in."""
-    box = vbox(spacing=6)
-    box.set_margin_top(10)
-    box.append(label(f"󰆥  {'vitrine' if name is None else 'vitrine von ' + name} · {int((cr or {}).get('total') or 0)} kronen", "accent"))
+def vitrine(account, cr, name=None, sort=None):
+    """Kronen-Vitrine: ein Feld je Rubrik; gewonnene leuchten, Klick zeigt die Wochen. name: Vitrine einer Freund·in."""
+    from parts import Sec
+    total = int((cr or {}).get("total") or 0)
+    sec = Sec("kronen-vitrine", note=f"{total} insgesamt" if total else "")
     if account is None or not account.on:
-        box.append(label("kronen gibt es mit konto (einstellungen → konto).", "dim", wrap=True))
-        return box
+        sec.body.append(label("kronen gibt es mit konto (einstellungen → konto & geräte).", "m", wrap=True))
+        return sec
     if cr is None:
-        box.append(label("wird geladen …", "dim"))
-        return box
+        sec.body.append(label("wird geladen …", "m"))
+        return sec
     weeks = cr.get("weeks") or []
-    grid = Gtk.Grid(row_spacing=6, column_spacing=6, column_homogeneous=True)
-    info = label("", "dim", wrap=True, xalign=0)
+    flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE, homogeneous=True, column_spacing=9, row_spacing=9, min_children_per_line=2, max_children_per_line=5)
+    flow.add_css_class("opts")
+    info = label("", "m", "sm", wrap=True)
     info.set_visible(False)
     tiles = []
-    for i, (key, glyph, title) in enumerate(CATS):
-        won = [w.get("period", "") for w in weeks if key in (w.get("cats") or [])]
-        b = Gtk.Button(focus_on_click=False, child=vbox(label(glyph, "cv-icon", xalign=0.5),
-                                                        label(f"󰆥 {len(won)}" if won else "–", "cv-n", xalign=0.5),
-                                                        label(title, "cv-name", xalign=0.5, ellipsize=True), spacing=2))
+
+    def tile(title, n, text, tip):
+        lb = label(title, "m", "sm", ellipsize=True)
+        lb.set_max_width_chars(1)
+        b = Gtk.Button(focus_on_click=False, child=hbox(label("󰆥", "cv-icon"), vbox(label(n, "h"), lb, spacing=0, hexpand=True), spacing=9), tooltip_text=tip)
         b.add_css_class("cv-tile")
-        if won:
+        b.set_size_request(140, -1)
+        if n not in ("0×", "–"):
             b.add_css_class("won")
 
-        def pick(btn, won=won):
+        def pick(btn):
             on = not btn.has_css_class("sel")
             for t in tiles:
                 t.remove_css_class("sel")
             if on:
                 btn.add_css_class("sel")
-                info.set_label("gewonnen: " + " · ".join(f"kw {p.split('W')[-1]}/{p[:4]}" for p in won) if won
-                               else "noch keine – wer eine woche lang hier vorn liegt, holt sie.")
+                info.set_label(text)
             info.set_visible(on)
         b.connect("clicked", pick)
         tiles.append(b)
-        grid.attach(b, i % 3, i // 3, 1, 1)
-    box.append(grid)
-    box.append(info)
-    box.append(label("jede woche eine krone je rubrik für die beste person, ausgewertet montags. die meisten kronen machen dich zum wochen-dj.",
-                     "dim", wrap=True, xalign=0))
-    return box
+        flow.append(Gtk.FlowBoxChild(child=b, focusable=False))
+    for key, _glyph, title in CATS:
+        won = [w.get("period", "") for w in weeks if key in (w.get("cats") or [])]
+        tile(title, f"{len(won)}×", "gewonnen: " + " · ".join(f"kw {p.split('W')[-1]}/{p[:4]}" for p in won) if won else "noch keine. wer eine woche lang hier vorn liegt, holt sie.", title)
+    wk = (getattr(account, "dj", None) or {}).get("week") or {}
+    is_dj = str(wk.get("name") or "").lower() == str(name or account.name).lower() and bool(wk)
+    tile("wochen-dj", "jetzt" if is_dj else "–", "jede woche eine krone je rubrik für die beste person, ausgewertet montags. die meisten kronen machen dich zum wochen-dj.", "wochen-dj")
+    sec.body.append(flow)
+    sec.body.append(info)
+    return sec
 
 
 def dj_tracks(pick, friends):
@@ -89,53 +81,56 @@ def dj_tracks(pick, friends):
     return of((((f or {}).get("prof") or {}).get("pf") or {}).get("trk"), "i")
 
 
-def dj_cards(win, box):
-    """Die zwei Wochen-DJs in box bauen. Ohne Konto oder mit älterem Server bleibt box leer."""
-    tui.clear(box)
+def dj_rows(win):
+    """Die Wochen-DJs als Zeilen für die Startseite: Klick spielt das Set. Ohne Konto oder mit älterem Server leer."""
+    from parts import Pic, btn, item
     p = win.p
     ac = getattr(p, "account", None)
     dj = getattr(ac, "dj", None) if ac is not None and ac.on else None
-    picks = [(kind, dj[key]) for key, kind in (("total", "dj aller zeiten"), ("week", "dj der woche")) if dj and dj.get(key)]
-    box.set_visible(bool(picks))
-    if not picks:
-        return
     friends = list(getattr(getattr(p, "friends", None), "friends", None) or [])
-    box.append(label("󰆥  wochen-djs", "accent", xalign=0))
-    row = Gtk.Box(spacing=8, homogeneous=True)
-    mine = [pk for _k, pk in picks if str(pk.get("name", "")).lower() == ac.name.lower()]
-    for i, (kind, pk) in enumerate(picks):
-        name = pk.get("name", "?")
+    out = []
+    for key, kind in (("week", "wochen-dj"), ("total", "dj aller zeiten")):
+        pk = (dj or {}).get(key)
+        if not pk:
+            continue
+        name = str(pk.get("name") or "?")
+        me = name.lower() == ac.name.lower()
         tracks = dj_tracks(pk, friends)
-        title = (pk.get("set") or {}).get("title") or ("top-titel" if tracks else "noch kein set")
-        card = vbox(label(kind, "dj-kind"), label("du" if pk in mine else name, "dj-name", ellipsize=True),
-                    label(f"󰆥 {pk.get('crowns', 0)}" + (" diese woche" if kind == "dj der woche" else " kronen"), "dim"),
-                    label(f"󰐊 {title}", *(() if tracks else ("dim",)), ellipsize=True), spacing=3)
-        b = Gtk.Button(child=card, focus_on_click=False)
-        b.add_css_class("dj-card")
-        if i == 0:
-            b.add_css_class("first")
 
-        def play(_b, tracks=tracks, name=name):
+        def play(tracks=tracks, name=name):
             if tracks:
                 p.play_tracks([dict(t) for t in tracks], src=("freunde", name))
             else:
                 win.say(f"{name} hat noch kein set")
-        b.connect("clicked", play)
-        row.append(b)
-    box.append(row)
-    if mine:
-        seen, now = set(), []
-        for t in p.queue[max(0, p.index):]:
-            v = t.get("videoId")
-            if v and v not in seen and not localmusic.is_local(v) and len(now) < 40:
-                seen.add(v)
-                now.append(t)
-        b = tui.Button(f"󰲸 warteschlange als mein set ({len(now)})", lambda: save(win, f"set von {ac.name}", now))
-        b.set_sensitive(bool(now))
-        line = hbox(b, spacing=8)
-        if any(pk.get("set") for pk in mine):
-            line.append(tui.Button("set entfernen", lambda: save(win, "", [])))
-        box.append(line)
+        n = pk.get("crowns", 0)
+        acts = [btn("󰐊", play, tip="set abspielen")]
+        if me:
+            edit = btn("󰏫", None, "q", tip="mein set")
+            edit.connect("clicked", lambda b, has=bool(pk.get("set")): set_menu(win, b, has))
+            acts.insert(0, edit)
+        out.append(item(Pic(40, tracks[0]["thumb"] if tracks else None, "󰆥"), f"{kind} · {'du' if me else name}",
+                        f"{len(tracks)} titel · {n} {'krone' if n == 1 else 'kronen'}" if tracks else f"noch kein set · {n} kronen", fn=play, acts=acts, height=52,
+                        tip=(pk.get("set") or {}).get("title")))
+    return out
+
+
+def set_menu(win, anchor, has):
+    p, seen, now = win.p, set(), []
+    for t in p.queue[max(0, p.index):]:
+        v = t.get("videoId")
+        if v and v not in seen and not localmusic.is_local(v) and len(now) < 40:
+            seen.add(v)
+            now.append(t)
+    pop = win.songs._popover(anchor)
+    box = vbox(label("mein dj-set", "kp-head"), spacing=1)
+    pop.set_child(box)
+    if now:
+        win.songs._item(box, pop, "󰲸", f"warteschlange als set ({len(now)})", lambda: save(win, f"set von {p.account.name}", now))
+    if has:
+        win.songs._item(box, pop, "✕", "set entfernen", lambda: save(win, "", []), danger=True)
+    if not now and not has:
+        box.append(label("leg erst titel in die warteschlange", "kp-empty"))
+    pop.popup()
 
 
 def save(win, title, tracks):

@@ -2,6 +2,21 @@
 
 <!-- Regeln: nur, was Nutzende in der App sehen oder tun können. Nicht hinein: Server-Seite (Verwaltung, Admin, was der Betreiber tun kann, stille Uploads/Kürzungen), Fehlersuche/Diagnose für den Entwickler, interne Umbauten. -->
 
+## 3.0.0 (2026-12-25)
+- **Neues Fenster:** links alle Seiten und deine angehefteten Playlists, in der Mitte die Seite, rechts eine Spalte für Titel, Warteschlange, Text, Visuals oder Verlauf, unten der Spieler. `/` sucht sofort, `t` öffnet den Kino-Modus, Alt+1 bis 6 wechselt die Seite.
+- **Start** mit Schnellauswahl, „hören gerade“ und Regalen, die du unter „anordnen“ verschiebst oder ausblendest. **Entdecken** hat eine eigene Seite.
+- **Suche** auf einen Blick: der beste Treffer und Songs links, Podcasts, Alben und Playlists rechts. Tab übernimmt den Vorschlag.
+- **Bibliothek** als Raster oder Liste, mit Filtern für Playlists, Alben, Künstler·innen, Podcasts, Gemerktes, Offline und Lokales.
+- **Freund·innen:** Liste und Chat nebeneinander, dazu Top-Liste, Rückblicke und Profile. Dein eigenes Profil steht unten links.
+- **Einstellungen** in acht Gruppen, mit Suche über alle.
+- **Kino-Modus, Klang, Titelmenü und Playlist-Auswahl** neu gestaltet. In der Playlist-Auswahl kannst du suchen und gleich neu anlegen.
+- **Warteschlange sortieren:** die gezogene Zeile schwebt an der Maus, die anderen gleiten zur Seite, am Rand scrollt die Liste mit.
+- **Künstlerseiten** öffnen schneller, beim zweiten Mal sofort.
+- **Mein Profil:** eigenes Profilbild (Freund·innen sehen es am PC) und deine verknüpften Geräte zum Verwalten.
+- Ist ein Menü offen, wirkt ein Klick auf einen anderen Knopf sofort und schließt nicht nur das Menü.
+- **Schmale Fenster:** aus der Leiste werden Symbole, ganz schmal bleibt ein kleiner Spieler.
+- Das Spektrum am unteren Fensterrand entfällt, es läuft weiter unter Visuals und im Kino-Modus.
+
 ## 2.14.0 (2026-12-24)
 - **Deine All-time-Favoriten** kommen im Radio und bei Autoplay ab und zu wieder: oft gehörte Titel, die seit mindestens einer Woche nicht liefen, am liebsten passend zum laufenden Radio.
 - **Entdecken** startet nicht mehr nur bei den letzten Wochen, sondern auch bei wechselnden alten Favoriten – mehr Abwechslung, höchstens drei Titel je Künstler·in.
